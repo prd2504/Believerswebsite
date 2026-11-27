@@ -175,6 +175,9 @@ export function TodayBoard({
     const m = new Map<string, { expected: number; onTime: number; late: number; missing: number }>();
     monthDocs.forEach((d) => (d.sessions ?? []).forEach((s) => {
       if (s.status === 'NOT_HELD') return;
+      // Untaken sessions at a centre later marked closed that day were never due.
+      if ((s.status === 'MISSING' || s.status === 'PENDING')
+          && centreClosureOn(centres.find((c) => c.id === s.centreId)?.centreCode, d.date)) return;
       if (centreFilter && s.centreId !== centreFilter) return;
       (s.coachIds.length ? s.coachIds : ['__none__']).forEach((id) => {
         const c = m.get(id) ?? { expected: 0, onTime: 0, late: 0, missing: 0 };
@@ -188,7 +191,7 @@ export function TodayBoard({
     return Array.from(m.entries())
       .map(([id, c]) => ({ id, name: id === '__none__' ? 'No coach assigned' : (coachNames.get(id) ?? 'Unknown'), ...c }))
       .sort((a, b) => a.onTime / a.expected - b.onTime / b.expected);
-  }, [monthDocs, coachNames, centreFilter]);
+  }, [monthDocs, coachNames, centreFilter, centres]);
 
   const centreName = (id: string) => centres.find((c) => c.id === id)?.name ?? id;
   const byCentre = useMemo(() => {

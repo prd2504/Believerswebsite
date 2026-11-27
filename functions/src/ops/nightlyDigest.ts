@@ -27,6 +27,7 @@ import {
   FEE_GRACE_DAY,
   NEW_JOINER_GRACE_DAYS,
   isFeeExemptCentre,
+  centreClosureOn,
   type AttendanceDailyDocument,
   type AttendanceDailySession,
 } from '@bba/shared';
@@ -145,11 +146,15 @@ async function coachMonthToDate(ctx: DayContext, today: AttendanceDailySession[]
     .where(FieldPath.documentId(), '>=', `${month}-01`)
     .where(FieldPath.documentId(), '<', ctx.date)
     .get();
-  const all: AttendanceDailySession[] = [...today];
-  snap.docs.forEach((d) => all.push(...(((d.data() as AttendanceDailyDocument).sessions) ?? [])));
+  const all: { date: string; s: AttendanceDailySession }[] = today.map((s) => ({ date: ctx.date, s }));
+  snap.docs.forEach((d) => (((d.data() as AttendanceDailyDocument).sessions) ?? []).forEach((s) => all.push({ date: d.id, s })));
   const tally = new Map<string, CoachTally>();
-  all.forEach((s) => {
+  all.forEach(({ date, s }) => {
     if (s.status === 'NOT_HELD') return;
+    // A centre closed after the fact (Ruia's renovation overran): its
+    // untaken sessions were never really due, so they don't count against anyone.
+    if ((s.status === 'MISSING' || s.status === 'PENDING')
+        && centreClosureOn(ctx.centres.get(s.centreId)?.code, date)) return;
     const ids = s.coachIds.length ? s.coachIds : ['__none__'];
     ids.forEach((id) => {
       const t = tally.get(id) ?? { name: id === '__none__' ? 'No coach assigned' : (ctx.people.get(id)?.name ?? id), expected: 0, onTime: 0, late: 0, missing: 0 };

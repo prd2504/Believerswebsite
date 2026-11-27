@@ -21,6 +21,15 @@ export interface FeeNotice {
 
 export const FEE_NOTICES: readonly FeeNotice[] = [
   {
+    id: 'ruia-closed-nov-2026',
+    centreCodes: ['RUI'],
+    from: '2026-11-27',
+    until: '2026-11-30',
+    tone: 'warning',
+    title: 'Ruia College courts closed through November',
+    body: 'Renovation has kept the courts shut for all of November, so there is no November fee or slot booking for Ruia. The earliest the courts can reopen is 1 December — we will confirm before then.',
+  },
+  {
     id: 'fees-nov-2026',
     centreCodes: ['DAD', 'RBI'],
     from: '2026-10-25',
