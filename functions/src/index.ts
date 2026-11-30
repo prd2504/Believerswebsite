@@ -110,3 +110,5 @@ export { nightlyOpsDigest, runOpsDigest } from './ops/nightlyDigest.js';
 export { applyFeeCredit } from './ops/feeCredit.js';
 // Payroll drafts generated from the registers coaches save in the app.
 export { scheduledPayroll, generatePayroll } from './payroll/autoPayroll.js';
+// Monthly accounts pack for the CA (1st of each month), and on-demand re-send.
+export { monthlyCaPack, sendCaPack } from './ops/caPack.js';

@@ -21,6 +21,33 @@ export interface FeeNotice {
 
 export const FEE_NOTICES: readonly FeeNotice[] = [
   {
+    id: 'fees-dec-2026',
+    centreCodes: ['DAD', 'RBI'],
+    from: '2026-11-25',
+    until: '2026-12-05',
+    tone: 'warning',
+    title: 'December fees — last date 5 December',
+    body: 'Please pay December fees on this page by Saturday, 5 December. Quarterly payers covered through December need not pay.',
+  },
+  {
+    id: 'gate-pass-dadar-dec',
+    centreCodes: ['DAD'],
+    from: '2026-12-01',
+    until: '2026-12-31',
+    tone: 'info',
+    title: 'Gate pass for Dadar',
+    body: 'Your December gate pass is emailed as soon as your fee is recorded. Keep it on your phone (or printed) and show it at the gate — entry is by gate pass.',
+  },
+  {
+    id: 'ruia-closed-dec-2026',
+    centreCodes: ['RUI'],
+    from: '2026-12-01',
+    until: '2026-12-31',
+    tone: 'warning',
+    title: 'Ruia College courts still closed',
+    body: 'The renovation is not finished yet, so there are no Ruia classes, fees or slot bookings for now. We will message every family as soon as the reopening date is confirmed.',
+  },
+  {
     id: 'ruia-closed-nov-2026',
     centreCodes: ['RUI'],
     from: '2026-11-27',

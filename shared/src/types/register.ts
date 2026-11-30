@@ -191,9 +191,10 @@ export interface CentreClosure {
 }
 
 export const CENTRE_CLOSURES: readonly CentreClosure[] = [
-  // Courts shut 12 Oct; renovation overran through all of November. Earliest
-  // reopening is 1 Dec — move `to` later if that slips.
-  { centreCode: 'RUI', from: '2026-10-12', to: '2026-11-30', reason: 'Under renovation' },
+  // Courts shut 12 Oct; renovation overran through November and reopening is
+  // not yet confirmed. Closed through December until a date is set — change
+  // `to` to the day before reopening once it is known.
+  { centreCode: 'RUI', from: '2026-10-12', to: '2026-12-31', reason: 'Under renovation' },
   // Diwali vacation — classes resume Thursday 12 Nov.
   { centreCode: 'DAD', from: '2026-11-08', to: '2026-11-11', reason: 'Diwali vacation' },
   { centreCode: 'RBI', from: '2026-11-08', to: '2026-11-11', reason: 'Diwali vacation' },

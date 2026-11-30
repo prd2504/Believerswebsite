@@ -22,7 +22,13 @@ export interface SendMailResult {
  * per-recipient signal this call site can give; for true delivery
  * confirmation, check the hello@bbashuttle.com Sent/Bounce folders directly.
  */
-export async function sendMail(opts: { to: string; subject: string; html: string; cc?: string }): Promise<SendMailResult | null> {
+export interface MailAttachment { filename: string; content: string | Buffer; contentType?: string }
+
+export async function sendMail(opts: {
+  to: string; subject: string; html: string; cc?: string;
+  /** Extra files (e.g. CSV reports) sent alongside the message. */
+  files?: MailAttachment[];
+}): Promise<SendMailResult | null> {
   const host = process.env.SMTP_HOST;
   const port = process.env.SMTP_PORT;
   const user = process.env.SMTP_USER;
@@ -49,8 +55,10 @@ export async function sendMail(opts: { to: string; subject: string; html: string
       }]
     : undefined;
 
+  const allAttachments = [...(attachments ?? []), ...(opts.files ?? [])];
   const info = await transporter.sendMail({
-    from, to: opts.to, cc: opts.cc, subject: opts.subject, html: opts.html, attachments,
+    from, to: opts.to, cc: opts.cc, subject: opts.subject, html: opts.html,
+    attachments: allAttachments.length ? allAttachments : undefined,
   });
   return {
     messageId: info.messageId ?? '',
