@@ -17,6 +17,8 @@ import { getAllCentres } from '@/services/centreService';
 import { getAllCoaches } from '@/services/userService';
 import { CardSkeleton } from '@/components/common/LoadingSkeleton';
 import { istNow, isFeeExemptCentre } from '@bba/shared';
+import { collectionGroup, getDocs, query, where } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
 import type {
   BatchDocument, CentreDocument, EnrollmentDocument, StudentDocument, UserDocument,
 } from '@bba/shared';
@@ -28,12 +30,22 @@ export default function DataHealthPage() {
   const [batches, setBatches] = useState<BatchDocument[]>([]);
   const [centres, setCentres] = useState<CentreDocument[]>([]);
   const [coaches, setCoaches] = useState<UserDocument[]>([]);
+  const [recentPresent, setRecentPresent] = useState<{ studentId: string; batchId: string; date: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [centreFilter, setCentreFilter] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const month = istNow().date.slice(0, 7);
 
   useEffect(() => {
+    // Last 30 days of present marks — to spot students coming to a batch they
+    // aren't enrolled in. Optional: the rest of the page works without it.
+    const from = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+    getDocs(query(collectionGroup(db, 'records'), where('sessionDate', '>=', from)))
+      .then((snap) => setRecentPresent(snap.docs.map((d) => d.data()).filter((r) =>
+        r.studentId && (r.status === 'PRESENT' || r.status === 'LATE') && r.attendeeType !== 'TRIAL')
+        .map((r) => ({ studentId: r.studentId as string, batchId: r.batchId as string, date: r.sessionDate as string }))))
+      .catch((err) => console.warn('[DataHealth] recent marks unavailable', err));
+
     Promise.all([getAllStudents(), getActiveEnrollments(), getAllBatches(), getAllCentres(), getAllCoaches().catch(() => [])])
       .then(([s, e, b, c, co]) => { setStudents(s); setEnrollments(e); setBatches(b); setCentres(c); setCoaches(co); })
       .catch((err) => { console.error(err); toast.error('Could not load data'); })
@@ -44,7 +56,7 @@ export default function DataHealthPage() {
 
   const checks = useMemo(() => {
     const feeExemptCentreIds = new Set(centres.filter((c) => isFeeExemptCentre(c.centreCode)).map((c) => c.id));
-    const all = buildChecks({ students, enrollments, batches, coaches, month, feeExemptCentreIds });
+    const all = buildChecks({ students, enrollments, batches, coaches, month, feeExemptCentreIds, recentPresent });
     return all.map((c) => ({
       ...c,
       items: (centreFilter ? c.items.filter((i) => i.centreId === centreFilter) : c.items)
@@ -52,7 +64,7 @@ export default function DataHealthPage() {
     }));
     // centreName depends only on centres
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [students, enrollments, batches, coaches, month, centreFilter, centres]);
+  }, [students, enrollments, batches, coaches, month, centreFilter, centres, recentPresent]);
 
   const total = checks.reduce((t, c) => t + c.items.length, 0);
 

@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, X, Clock, ShieldCheck, UserPlus, Sparkles, Trash2, ChevronDown, ChevronUp, Ban, Undo2 } from 'lucide-react';
+import { Check, X, Clock, ShieldCheck, UserPlus, Sparkles, Trash2, ChevronDown, ChevronUp, Ban, Undo2, ClipboardPaste } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/cn';
 import {
@@ -37,6 +37,7 @@ import {
 } from '@/services/attendanceService';
 import { getBatchRosterForDay } from '@/services/enrollmentService';
 import { getStudentById, getAllStudents } from '@/services/studentService';
+import { PasteListPanel, type PasteApplyPlan } from '@/components/attendance/PasteListPanel';
 
 const STATUS_OPTIONS: {
   value: AttendanceStatus;
@@ -121,6 +122,7 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
   const [saveError, setSaveError] = useState('');
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [showPicker, setShowPicker] = useState<null | 'student' | 'trial'>(null);
+  const [showPaste, setShowPaste] = useState(false);
   const [pickerBatchId, setPickerBatchId] = useState('');
   const [collapsedSlots, setCollapsedSlots] = useState<Set<string>>(new Set());
   /** Enrolled but not expected this month (no fee). Not saved unless moved onto the register. */
@@ -396,6 +398,50 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
       }));
   }, [liveRows]);
 
+  /** Fill the register from a pasted list (see PasteListPanel). Nothing is saved until Save. */
+  function applyPaste(plan: PasteApplyPlan) {
+    const centreOf = (batchId: string) => batchesForDay.find((b) => b.id === batchId)?.centreId;
+    const present = new Set(plan.presentStudentIds);
+    const bringIn = offRegister.filter((r) => plan.bringInKeys.includes(r.key)).map((r) => ({ ...r, status: 'PRESENT' as const }));
+    const added: QuickRow[] = plan.addStudents.map(({ student, batchId, timeSlot }) => ({
+      key: `${student.id}_${batchId}`,
+      studentId: student.id,
+      batchId,
+      batchName: batchesForDay.find((b) => b.id === batchId)?.name ?? '',
+      attendeeType: 'REGULAR',
+      displayName: student.name,
+      status: 'PRESENT',
+      note: 'Not enrolled in this batch — added from a pasted list',
+      timeSlot,
+    }));
+    const trials: QuickRow[] = plan.addTrials.map(({ name, batchId, timeSlot }) => ({
+      key: `trial:${name.toLowerCase().replace(/[^a-z]+/g, '-')}_${batchId}`,
+      studentId: null,
+      batchId,
+      batchName: batchesForDay.find((b) => b.id === batchId)?.name ?? '',
+      attendeeType: 'TRIAL',
+      displayName: name,
+      status: 'PRESENT',
+      note: '',
+      timeSlot,
+      walkIn: { name, phone: '' },
+    }));
+    setOffRegister((prev) => prev.filter((r) => !plan.bringInKeys.includes(r.key)));
+    setRows((prev) => {
+      const existingKeys = new Set(prev.map((r) => r.key));
+      const updated = prev.map((r) => {
+        if (r.studentId && present.has(r.studentId)) return { ...r, status: 'PRESENT' as const };
+        if (plan.markOthersAbsent && r.attendeeType !== 'TRIAL' && centreOf(r.batchId) === plan.centreId) {
+          return { ...r, status: 'ABSENT' as const };
+        }
+        return r;
+      });
+      return [...updated, ...[...bringIn, ...added, ...trials].filter((r) => !existingKeys.has(r.key))];
+    });
+    setShowPaste(false);
+    toast.success(`Register filled: ${present.size + bringIn.length + added.length + trials.length} present. Check it, then tap Save.`);
+  }
+
   function cameToday(row: QuickRow) {
     setOffRegister((prev) => prev.filter((r) => r.key !== row.key));
     setRows((prev) => [...prev, { ...row, status: 'PRESENT' }]);
@@ -534,6 +580,11 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
           note: r.note || undefined,
           walkIn: r.walkIn,
           feeState: r.feeState,
+          // A walk-in added without a phone needs its own record id, or two of
+          // them saved together would land on the same record.
+          ...(r.walkIn && !r.walkIn.phone.replace(/\D/g, '')
+            ? { recordId: `trial_${r.walkIn.name.toLowerCase().replace(/[^a-z]+/g, '-')}` }
+            : {}),
         }));
         await saveAttendanceMarks(batchId, sessionDate, sessionDate, marks, userId);
       }));
@@ -926,7 +977,27 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
           >
             <Sparkles size={14} /> Add trial / walk-in
           </button>
+          <button
+            type="button"
+            onClick={() => setShowPaste(true)}
+            className="btn-secondary text-xs"
+            disabled={saving || loading}
+          >
+            <ClipboardPaste size={14} /> Paste a list
+          </button>
         </div>
+      )}
+
+      {showPaste && (
+        <PasteListPanel
+          batches={batchesForDay}
+          sessionDate={sessionDate}
+          registerRows={rows.filter((r) => r.studentId).map((r) => ({ key: r.key, studentId: r.studentId!, displayName: r.displayName, batchId: r.batchId }))}
+          offRows={offRegister.filter((r) => r.studentId).map((r) => ({ key: r.key, studentId: r.studentId!, displayName: r.displayName, batchId: r.batchId }))}
+          onChangeDate={(d) => setSessionDate(d)}
+          onApply={applyPaste}
+          onClose={() => setShowPaste(false)}
+        />
       )}
 
       {/* Summary & save */}

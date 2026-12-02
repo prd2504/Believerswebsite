@@ -94,3 +94,24 @@ describe('data health', () => {
     expect(out.find((c) => c.id === 'lapsed')!.items).toEqual([]);
   });
 });
+
+describe('students coming to a batch they are not enrolled in', () => {
+  it('are listed once per batch with how often and when last', () => {
+    const out = buildChecks({
+      students: [student('1'), student('2')],
+      enrollments: [enrol('1', 'b1')],
+      batches: [batch('b1')],
+      coaches: [], month: '2026-12',
+      recentPresent: [
+        { studentId: '1', batchId: 'b1', date: '2026-12-01' },
+        { studentId: '2', batchId: 'b1', date: '2026-11-28' },
+        { studentId: '2', batchId: 'b1', date: '2026-12-01' },
+      ],
+    });
+    const items = out.find((c) => c.id === 'attendingNotEnrolled')!.items;
+    expect(items).toHaveLength(1);
+    expect(items[0].name).toBe('Kid 2');
+    expect(items[0].detail).toContain('2×');
+    expect(items[0].detail).toContain('01/12');
+  });
+});

@@ -466,6 +466,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Admins read attendance records across all batches at once (Data Health,
+    // reports) — a collection-group query needs this recursive match.
+    match /{path=**}/records/{recordId} {
+      allow read: if isAdminLike();
+    }
+
     // ── /attendanceDaily/{date} — nightly register punctuality (written by Cloud Functions) ──
     match /attendanceDaily/{date} {
       allow read: if isAdminLike();

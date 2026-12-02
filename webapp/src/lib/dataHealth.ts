@@ -44,6 +44,8 @@ export function buildChecks(input: {
   month: string;
   /** Centres whose fees are collected outside the app (no lapsed check there). */
   feeExemptCentreIds?: ReadonlySet<string>;
+  /** Present marks from recent registers, to find students attending a batch they're not enrolled in. */
+  recentPresent?: readonly { studentId: string; batchId: string; date: string }[];
 }): Check[] {
   const { students, enrollments, batches, coaches, month } = input;
   const exempt = input.feeExemptCentreIds ?? new Set<string>();
@@ -114,7 +116,26 @@ export function buildChecks(input: {
     .filter((b) => b.status === 'ACTIVE' && b.coachIds.length === 0)
     .map((b) => ({ key: b.id, name: b.name, centreId: b.centreId, detail: `${b.startTime}–${b.endTime}` }));
 
+  const enrolledPair = new Set(enrollments.map((e) => `${e.studentId}|${e.batchId}`));
+  const lastSeen = new Map<string, { studentId: string; batchId: string; date: string; times: number }>();
+  (input.recentPresent ?? []).forEach((m) => {
+    const key = `${m.studentId}|${m.batchId}`;
+    if (enrolledPair.has(key)) return;
+    const cur = lastSeen.get(key);
+    lastSeen.set(key, { ...m, date: cur && cur.date > m.date ? cur.date : m.date, times: (cur?.times ?? 0) + 1 });
+  });
+  const attendingNotEnrolled: Item[] = Array.from(lastSeen.values()).flatMap((m) => {
+    const s = studentById.get(m.studentId);
+    const b = batchById.get(m.batchId);
+    if (!s || s.status !== 'ACTIVE' || !b) return [];
+    return [{ ...item(s, `Came to ${b.name} ${m.times}× — last on ${m.date.slice(8)}/${m.date.slice(5, 7)} — not enrolled there`), key: `${m.studentId}_${m.batchId}` }];
+  });
+
   return [
+    { id: 'attendingNotEnrolled', severity: 'high', items: attendingNotEnrolled,
+      title: 'Coming to class but not enrolled in that batch',
+      why: 'They only show on the register when someone adds them by hand, and fees and capacity don’t count them.',
+      fix: 'Roster → enrol them in that batch with their days (or move their enrolment there).' },
     { id: 'paidNotEnrolled', severity: 'high', items: paidNotEnrolled,
       title: 'Paid but not in any batch',
       why: 'They have paid this month but appear on no register, so their attendance is never taken.',
