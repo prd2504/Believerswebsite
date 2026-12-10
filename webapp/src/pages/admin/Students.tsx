@@ -16,6 +16,7 @@ import {
 } from '@/services/studentService';
 import { getAllCentres } from '@/services/centreService';
 import { getAllBatches } from '@/services/batchService';
+import { getEnrollmentsByStudent } from '@/services/enrollmentService';
 import { StudentCard } from '@/components/students/StudentCard';
 import { StudentForm } from '@/components/students/StudentForm';
 import { EnrollmentDialog } from '@/components/students/EnrollmentDialog';
@@ -131,6 +132,19 @@ export default function StudentsPage() {
     try {
       await updateStudent(editTarget.id, values, profile.id);
       toast.success('Student updated');
+      // Changing the centre doesn't move the student's batch. Say so, or they
+      // stay on the old centre's register and are priced from its plans.
+      if (values.primaryCentreId !== editTarget.primaryCentreId) {
+        const left = (await getEnrollmentsByStudent(editTarget.id).catch(() => []))
+          .filter((e) => e.status === 'ACTIVE' && e.centreId !== values.primaryCentreId);
+        if (left.length) {
+          const names = left.map((e) => batches.find((b) => b.id === e.batchId)?.name ?? 'a batch').join(', ');
+          toast.warning(
+            `${values.name} is still enrolled in ${names}. In Roster, end that enrolment and enrol them in a batch at the new centre — until then they stay on the old register.`,
+            { duration: 15_000 },
+          );
+        }
+      }
       setMode('list');
       setEditTarget(null);
       await load();

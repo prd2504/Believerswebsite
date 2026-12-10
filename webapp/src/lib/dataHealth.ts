@@ -116,6 +116,14 @@ export function buildChecks(input: {
     .filter((b) => b.status === 'ACTIVE' && b.coachIds.length === 0)
     .map((b) => ({ key: b.id, name: b.name, centreId: b.centreId, detail: `${b.startTime}–${b.endTime}` }));
 
+  const wrongCentre: Item[] = [];
+  enrollments.forEach((e) => {
+    const s = studentById.get(e.studentId);
+    const b = batchById.get(e.batchId);
+    if (!s || s.status !== 'ACTIVE' || !b || !s.primaryCentreId || b.centreId === s.primaryCentreId) return;
+    wrongCentre.push({ ...item(s, `Enrolled in ${b.name} — a different centre from their own`), key: `${s.id}_${b.id}_centre` });
+  });
+
   const enrolledPair = new Set(enrollments.map((e) => `${e.studentId}|${e.batchId}`));
   const lastSeen = new Map<string, { studentId: string; batchId: string; date: string; times: number }>();
   (input.recentPresent ?? []).forEach((m) => {
@@ -132,6 +140,10 @@ export function buildChecks(input: {
   });
 
   return [
+    { id: 'wrongCentre', severity: 'high', items: wrongCentre,
+      title: 'Enrolled at a different centre from their own',
+      why: 'Usually a centre change where the batch was not moved — they stay on the old centre’s register and are priced from its plans.',
+      fix: 'Roster → end the old enrolment and enrol them in a batch at their centre.' },
     { id: 'attendingNotEnrolled', severity: 'high', items: attendingNotEnrolled,
       title: 'Coming to class but not enrolled in that batch',
       why: 'They only show on the register when someone adds them by hand, and fees and capacity don’t count them.',

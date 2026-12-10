@@ -115,3 +115,17 @@ describe('students coming to a batch they are not enrolled in', () => {
     expect(items[0].detail).toContain('01/12');
   });
 });
+
+describe('student moved to another centre but not their batch', () => {
+  it('is flagged', () => {
+    const out = buildChecks({
+      students: [student('1', { primaryCentreId: 'dad' }), student('2', { primaryCentreId: 'dad' })],
+      enrollments: [enrol('1', 'rbiBatch', { centreId: 'rbi' }), enrol('2', 'b1')],
+      batches: [batch('b1'), batch('rbiBatch', { centreId: 'rbi', name: 'RBI Colony Monday to Friday' })],
+      coaches: [], month: '2026-12',
+    });
+    const items = out.find((c) => c.id === 'wrongCentre')!.items;
+    expect(items.map((i) => i.name)).toEqual(['Kid 1']);
+    expect(items[0].detail).toContain('RBI Colony Monday to Friday');
+  });
+});
