@@ -32,6 +32,8 @@ export const PaymentSource = {
   PUBLIC_FEES_PAGE: 'PUBLIC_FEES_PAGE',
   ADMIN_MANUAL: 'ADMIN_MANUAL',
   RAZORPAY: 'RAZORPAY',
+  /** Cash a coach or the centre manager took at the court and recorded from the register. */
+  COACH_CASH: 'COACH_CASH',
 } as const;
 export type PaymentSource = (typeof PaymentSource)[keyof typeof PaymentSource];
 
@@ -268,7 +270,23 @@ export interface PaymentDocument extends BaseDocument {
   coachName: string | null;
   /** Where this payment originated. Null for legacy payments. */
   paymentSource: PaymentSource | null;
+
+  /**
+   * Cash recorded from the register: who took it. The money is with this
+   * person until an admin marks it handed over.
+   */
+  cashCollectedBy?: { uid: string; name: string; role: string } | null;
+  /** WITH_COLLECTOR until the collector hands the cash in. Absent on other payments. */
+  cashStatus?: CashStatus | null;
+  cashHandedOverAt?: string | null;
+  cashHandedOverBy?: string | null;
 }
+
+export const CashStatus = {
+  WITH_COLLECTOR: 'WITH_COLLECTOR',
+  HANDED_OVER: 'HANDED_OVER',
+} as const;
+export type CashStatus = (typeof CashStatus)[keyof typeof CashStatus];
 
 /**
  * A lightweight monthly rollup snapshot, written when an admin "closes" the month.

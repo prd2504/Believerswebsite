@@ -12,7 +12,6 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
-  Copy,
   Check,
   Upload,
   Building2,
@@ -20,6 +19,9 @@ import {
   Receipt,
   Clock,
   Pencil,
+  Banknote,
+  X,
+  RotateCcw,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import {
@@ -28,12 +30,15 @@ import {
   BillingCycle, QUARTERLY_LAUNCH_MONTH, CYCLE_MONTHS,
   cycleAmountPaise, cycleSavingPaise, formatCoverage, monthRank, coveredMonths,
   activeFeeNotices, istNow,
+  FEE_LINK_PARAM, isFeeLinkToken, suggestFeeMonth, upiPayUrl as buildUpiPayUrl,
   type SlotPlanType, type SlotBookingDocument,
 } from '@bba/shared';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { uploadObjectPath } from '../../lib/uploadPath';
 import { storage } from '@/lib/firebase';
-import { UpiQrCode } from '@/components/common/UpiQrCode';
+import { UpiPayPanel, type PayPhase } from '@/components/fees/UpiPayPanel';
+import { fetchFeeLink, type FeeLinkView } from '@/services/feePayService';
+import { loadRecentPayers, rememberPayer, forgetPayer, type RecentPayer } from '@/lib/feeRecents';
 import {
   fetchActiveCentres,
   searchStudentsByCentre,
@@ -95,12 +100,17 @@ function humanizeError(msg: string): string {
   });
 }
 
-function getMonthOptions(): string[] {
+function getMonthOptions(include?: string): string[] {
   const now = new Date();
-  return Array.from({ length: 4 }, (_, i) => {
+  const list = Array.from({ length: 4 }, (_, i) => {
     const d = new Date(now.getFullYear(), now.getMonth() + i - 1, 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   });
+  // A personal link can suggest a month past this window (someone paid well
+  // ahead) — it must still be selectable, or the dropdown would silently show
+  // a different month from the one being paid.
+  if (include && !list.includes(include)) list.push(include);
+  return list.sort();
 }
 
 function formatTimeSlot(slot: string): string {
@@ -114,14 +124,6 @@ function formatTimeSlot(slot: string): string {
 }
 
 function isSaturdaySlot(slot: string) { return slot === '07:00-09:00'; }
-
-async function copyToClipboard(text: string) {
-  try { await navigator.clipboard.writeText(text); } catch {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
-  }
-}
 
 /**
  * Downscale + re-encode a screenshot to a small JPEG before upload so the
@@ -245,6 +247,20 @@ export default function FeesPortal() {
   const [selectedCoach, setSelectedCoach] = useState<string>(persisted.selectedCoach ?? ''); // cash → coach who received it
   const [billingCycle, setBillingCycle] = useState<BillingCycle>(persisted.billingCycle ?? 'MONTHLY');
 
+  // Personal fee link (/fees?k=…) or a "Pay again" shortcut from this phone.
+  const [linkToken, setLinkToken] = useState<string | null>(persisted.linkToken ?? null);
+  const [linkLoading, setLinkLoading] = useState(false);
+  const [linkError, setLinkError] = useState('');
+  /** "pr***@gmail.com" — the receipt goes there, so no email field is needed. */
+  const [maskedEmail, setMaskedEmail] = useState<string | null>(persisted.maskedEmail ?? null);
+  /** Set when the student is already paid for the current fee month. */
+  const [paidUpThrough, setPaidUpThrough] = useState<string | null>(persisted.paidUpThrough ?? null);
+  const [recentPayers, setRecentPayers] = useState<RecentPayer[]>(loadRecentPayers);
+
+  // One-screen UPI payment (see UpiPayPanel).
+  const [payPhase, setPayPhase] = useState<PayPhase>(persisted.payPhase ?? 'choose');
+  const [intentId, setIntentId] = useState<string | null>(persisted.intentId ?? null);
+
   // Slot step (Ruia only)
   const [selectedTimeSlot, setSelectedTimeSlot] = useState<string | null>(persisted.selectedTimeSlot ?? null);
   const [slotPhone, setSlotPhone] = useState(persisted.slotPhone ?? '');
@@ -267,7 +283,6 @@ export default function FeesPortal() {
   const [screenshotPreview, setScreenshotPreview] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
-  const [upiCopied, setUpiCopied] = useState(false);
 
   // Success
   const [result, setResult] = useState<FeeSubmissionResult | null>(null);
@@ -300,12 +315,13 @@ export default function FeesPortal() {
         step, selectedCentre, selectedStudent, month, payerEmail,
         selectedPlanType, selectedFreqDays, manualAmount, useManualAmount,
         method, selectedCoach, selectedTimeSlot, slotPhone, selectedDays,
-        billingCycle,
+        billingCycle, linkToken, maskedEmail, paidUpThrough, payPhase, intentId,
       }));
     } catch { /* private mode / quota — non-fatal */ }
   }, [step, selectedCentre, selectedStudent, month, payerEmail,
       selectedPlanType, selectedFreqDays, manualAmount, useManualAmount,
-      method, selectedCoach, selectedTimeSlot, slotPhone, selectedDays, billingCycle]);
+      method, selectedCoach, selectedTimeSlot, slotPhone, selectedDays, billingCycle,
+      linkToken, maskedEmail, paidUpThrough, payPhase, intentId]);
 
   // ── Derived: fee plans available (own enrollment or centre-wide fallback for new students) ──
   const availablePlans = useMemo(() => {
@@ -430,9 +446,19 @@ export default function FeesPortal() {
   }
 
   function handleStudentSelect(s: StudentSearchResult) {
+    preselectPlan(s, isRuia);
+    setMaskedEmail(null);
+    setPaidUpThrough(null);
+    setLinkToken(null);
+    setPayPhase('choose');
+    setIntentId(null);
+    setStep('form');
+  }
+
+  function preselectPlan(s: StudentSearchResult, ruia: boolean) {
     setSelectedStudent(s);
     // Pre-select plan
-    if (isRuia) {
+    if (ruia) {
       // Map enrollment days to Ruia plan
       if (s.daysPerWeek === 2) setSelectedPlanType('TWO_DAY');
       else if (s.daysPerWeek === 3) setSelectedPlanType('THREE_DAY');
@@ -442,8 +468,71 @@ export default function FeesPortal() {
       setSelectedFreqDays(s.daysPerWeek > 0 ? s.daysPerWeek : null);
     }
     setManualAmount(s.monthlyFeeRupees > 0 ? String(s.monthlyFeeRupees) : '');
-    setStep('form');
+    setUseManualAmount(false);
   }
+
+  /**
+   * Open on this student's payment straight from a personal link (or a
+   * "Pay again" shortcut). Everything comes fresh from the server, so a
+   * changed fee or batch is never shown stale.
+   */
+  function applyLinkView(view: FeeLinkView, token: string) {
+    const ruia = view.centre.centreCode === RUIA_CENTRE_CODE;
+    setSelectedCentre(view.centre);
+    preselectPlan(view.student, ruia);
+    setMaskedEmail(view.maskedEmail);
+    setPayerEmail('');
+    const sug = suggestFeeMonth(getDefaultMonth(), view.coveredThrough);
+    setMonth(sug.month);
+    setPaidUpThrough(sug.paidUpThrough);
+    setMethod('UPI');
+    setBillingCycle('MONTHLY');
+    setPayPhase('choose');
+    setIntentId(null);
+    setScreenshotFile(null);
+    setScreenshotPreview(null);
+    setSubmitError('');
+    setLinkToken(token);
+    // Straight to Pay when nothing is left to decide: a known plan with a
+    // price and somewhere to send the receipt. Ruia always needs its slot.
+    const plan = view.student.frequencyPlans.find((x) => x.daysPerWeek === view.student.daysPerWeek);
+    const ready = !ruia && !!plan && plan.monthlyFeePaise > 0 && !!view.maskedEmail;
+    setStep(ready ? 'payment' : 'form');
+    rememberPayer({ token, name: view.student.name, centreName: view.centre.name });
+    setRecentPayers(loadRecentPayers());
+  }
+
+  async function openFromToken(token: string) {
+    setLinkLoading(true);
+    setLinkError('');
+    try {
+      applyLinkView(await fetchFeeLink(token), token);
+    } catch (err: any) {
+      if (err?.status === 404 || err?.status === 410) {
+        forgetPayer(token);
+        setRecentPayers(loadRecentPayers());
+      }
+      setLinkError(err?.message || 'Could not open your fee link.');
+      setStep('centre');
+    } finally {
+      setLinkLoading(false);
+    }
+  }
+
+  // ?k=<token>: a personal fee link. Applied once per page load; a resumed
+  // session for the same link keeps its place (e.g. back from the UPI app).
+  const linkParam = searchParams.get(FEE_LINK_PARAM);
+  const linkParamApplied = useRef(false);
+  useEffect(() => {
+    if (linkParamApplied.current) return;
+    linkParamApplied.current = true;
+    const t = linkParam?.trim().toLowerCase() ?? '';
+    if (!t) return;
+    if (!isFeeLinkToken(t)) { setLinkError('This fee link looks incomplete. Please open it exactly as it was sent, or pick your centre below.'); return; }
+    if (t === persisted.linkToken && persisted.step && persisted.step !== 'centre') return;
+    openFromToken(t);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Select a student already known to this centre by id — prefers the fully
   // enriched record from the loaded list (fee/plan/batch) and falls back to a
@@ -498,7 +587,7 @@ export default function FeesPortal() {
       setSlotError('');
       setStep('slot');
     } else {
-      setStep('payment');
+      setPayPhase('choose'); setStep('payment');
     }
   }
 
@@ -511,7 +600,7 @@ export default function FeesPortal() {
     reader.readAsDataURL(file);
   }
 
-  async function handleSubmit() {
+  async function handleSubmit(opts: { payerUnsure?: boolean } = {}) {
     if (!selectedCentre?.centreCode || !selectedStudent || effectiveAmount <= 0) return;
     setSubmitting(true);
     setSubmitError('');
@@ -571,7 +660,13 @@ export default function FeesPortal() {
         // batch link yet (harmless no-op for an already-enrolled student).
         daysPerWeek: isRuia ? undefined : (selectedFreqDays ?? undefined),
         billingCycle: effectiveCycle,
+        intentId,
+        payerUnsure: opts.payerUnsure || undefined,
       });
+      if (paymentResult.feeLinkToken && selectedCentre) {
+        rememberPayer({ token: paymentResult.feeLinkToken, name: paymentResult.studentName || selectedStudent.name, centreName: selectedCentre.name });
+        setRecentPayers(loadRecentPayers());
+      }
 
       // Ruia: create the slot booking. This runs AFTER the payment is recorded,
       // so we must NOT surface a resubmittable error if it fails — that would
@@ -645,7 +740,13 @@ export default function FeesPortal() {
     setScreenshotPreview(null);
     setSubmitError('');
     setResult(null);
-    setUpiCopied(false);
+    setLinkToken(null);
+    setLinkError('');
+    setMaskedEmail(null);
+    setPaidUpThrough(null);
+    setPayPhase('choose');
+    setIntentId(null);
+    setRecentPayers(loadRecentPayers());
   }
 
   // ── Render helpers ─────────────────────────────────────────────────────
@@ -659,6 +760,14 @@ export default function FeesPortal() {
   // delivered on, and the record every parent needs. Cheap client-side shape
   // check; the Cloud Function validates it properly too.
   const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payerEmail.trim());
+  // An email already on file means the receipt has somewhere to go — the
+  // field becomes optional instead of one more thing to type.
+  const emailOnFile = !!(maskedEmail || selectedStudent?.hasEmail);
+  const emailOk = emailValid || (emailOnFile && !payerEmail.trim());
+  // Cash at these centres is recorded by the coach from the register, so a
+  // parent paying cash has nothing to fill in. Ruia keeps the form: its slot
+  // booking is made here.
+  const cashByCoach = method === 'CASH' && !isRuia;
 
   // Cash payers must name which coach received the money — captured as a note
   // of record ("Paid to <coach>"). Free text, since coaches aren't maintained
@@ -666,7 +775,8 @@ export default function FeesPortal() {
   const cashCoachSatisfied = method !== 'CASH' || !!selectedCoach.trim();
 
   const canContinueForm =
-    emailValid &&
+    emailOk &&
+    !cashByCoach &&
     cashCoachSatisfied &&
     (isRuia
       ? !!selectedPlanType && (useManualAmount ? effectiveAmount > 0 : true)
@@ -679,9 +789,41 @@ export default function FeesPortal() {
   // Single source of truth for the UPI payment string — used by both the QR
   // code and the "Open UPI App" deep link, so they can never show different
   // amounts/payees.
+  // The note carries the first name and month so the bank statement line can
+  // be matched to the student without a screenshot.
   const upiPayUrl = feeConfig
-    ? `upi://pay?pa=${encodeURIComponent(feeConfig.upiId)}&pn=${encodeURIComponent('BBA Sports')}&am=${effectiveAmount}&cu=INR&tn=${encodeURIComponent('BBA Fee Payment')}`
+    ? buildUpiPayUrl({
+        upiId: feeConfig.upiId,
+        payeeName: 'BBA Sports',
+        amountRupees: effectiveAmount,
+        note: `BBA ${selectedStudent?.name.split(' ')[0] ?? ''} ${month}`,
+      })
     : '';
+
+  const ruiaBlockedReason = !isRuia ? null
+    : !bookingOpen ? "Bookings haven't opened yet — please wait a moment."
+    : slotPhone.length !== 10 ? 'Go back and enter a valid 10-digit phone number.'
+    : !selectedTimeSlot ? 'Go back and select a time slot.'
+    : !daysSatisfied ? 'Go back and finish selecting your preferred days.'
+    : null;
+
+  const screenshotPicker = (
+    <div>
+      <label className="mb-1.5 block text-sm font-medium text-gray-300">
+        <Upload size={14} className="mr-1 inline" /> Payment Screenshot (optional)
+      </label>
+      <label className={cn(
+        'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed py-5 transition',
+        screenshotPreview ? 'border-green-500/50 bg-green-900/10' : 'border-gray-600 bg-gray-800/30 hover:border-gray-500',
+      )}>
+        {screenshotPreview
+          ? <img src={screenshotPreview} alt="Preview" className="mb-2 h-32 rounded-lg object-contain" />
+          : <Upload size={22} className="mb-2 text-gray-500" />}
+        <p className="text-sm text-gray-400">{screenshotPreview ? 'Tap to change' : 'Tap to upload'}</p>
+        <input type="file" accept="image/*" onChange={handleScreenshotChange} className="hidden" />
+      </label>
+    </div>
+  );
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-brand-secondary via-brand-secondary to-[#0D1B2E]">
@@ -738,8 +880,51 @@ export default function FeesPortal() {
         })()}
 
         {/* ── 1. Centre selection ──────────────────────────────────── */}
-        {step === 'centre' && (
+        {linkLoading && (
+          <div className="flex flex-col items-center justify-center gap-3 py-16 text-sm text-gray-400">
+            <Loader2 size={28} className="animate-spin text-brand-primary" />
+            Opening your payment…
+          </div>
+        )}
+
+        {!linkLoading && step === 'centre' && (
           <div className="space-y-3">
+            {linkError && (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 p-3 text-sm text-amber-100">
+                <AlertCircle size={16} className="mt-0.5 shrink-0" /> <span>{linkError}</span>
+              </div>
+            )}
+
+            {/* This phone has paid before — one tap back to that student's payment. */}
+            {recentPayers.length > 0 && (
+              <div className="mb-2 space-y-2">
+                <h2 className="text-lg font-semibold text-white">Pay again</h2>
+                {recentPayers.map((r) => (
+                  <div key={r.token} className="flex items-center gap-2">
+                    <button onClick={() => openFromToken(r.token)}
+                      className="flex min-w-0 flex-1 items-center justify-between rounded-xl border border-brand-primary/40 bg-brand-primary/10 p-4 text-left transition hover:bg-brand-primary/15">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-primary/25">
+                          <RotateCcw size={18} className="text-brand-primary" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-white">{r.name}</p>
+                          <p className="truncate text-xs text-gray-400">{r.centreName}</p>
+                        </div>
+                      </div>
+                      <ChevronRight size={18} className="shrink-0 text-brand-primary" />
+                    </button>
+                    <button onClick={() => { forgetPayer(r.token); setRecentPayers(loadRecentPayers()); }}
+                      aria-label={`Remove ${r.name} from this phone`}
+                      className="rounded-lg p-2 text-gray-500 transition hover:bg-gray-800 hover:text-gray-300">
+                      <X size={16} />
+                    </button>
+                  </div>
+                ))}
+                <p className="pt-2 text-xs text-gray-500">Paying for someone else? Pick the centre below.</p>
+              </div>
+            )}
+
             <h2 className="text-lg font-semibold text-white">Select Your Centre</h2>
             {centresLoading ? (
               <div className="flex items-center justify-center py-12">
@@ -768,7 +953,7 @@ export default function FeesPortal() {
         )}
 
         {/* ── 2. Name autocomplete ─────────────────────────────────── */}
-        {step === 'lookup' && (
+        {!linkLoading && step === 'lookup' && (
           <div className="space-y-4">
             <button onClick={() => { setStep('centre'); setNameQuery(''); setShowRegister(false); }}
               className="flex items-center gap-1 text-sm text-gray-400 hover:text-white">
@@ -905,7 +1090,7 @@ export default function FeesPortal() {
         )}
 
         {/* ── 3. Form — plan + month + method ──────────────────────── */}
-        {step === 'form' && selectedStudent && (
+        {!linkLoading && step === 'form' && selectedStudent && (
           <div className="space-y-4">
             <button onClick={() => { setStep('lookup'); setSelectedStudent(null); }}
               className="flex items-center gap-1 text-sm text-gray-400 hover:text-white">
@@ -944,8 +1129,14 @@ export default function FeesPortal() {
                     ? 'border-amber-500/60 focus:border-amber-500'
                     : 'border-gray-700 focus:border-brand-primary',
                 )}>
-                {getMonthOptions().map((m) => <option key={m} value={m}>{formatMonth(m)}</option>)}
+                {getMonthOptions(month).map((m) => <option key={m} value={m}>{formatMonth(m)}</option>)}
               </select>
+              {paidUpThrough && monthRank(month) > monthRank(paidUpThrough) && (
+                <p className="mt-1 text-xs text-green-400">
+                  <Check size={12} className="mr-1 inline" />
+                  Already paid up to {formatMonth(paidUpThrough)}. This pays for {formatMonth(month)}.
+                </p>
+              )}
               {monthIsPast ? (
                 <p className="mt-1 text-xs text-amber-400">
                   You&apos;ve selected <strong>{formatMonth(month)}</strong>, which is before the
@@ -964,7 +1155,13 @@ export default function FeesPortal() {
               )}
             </div>
 
-            {/* Email — invoice receipt goes here (required) */}
+            {/* Email — invoice receipt goes here. Optional when one is on file. */}
+            {emailOnFile && !payerEmail.trim() ? (
+              <p className="rounded-xl border border-gray-700 bg-gray-800/40 px-4 py-3 text-xs text-gray-400">
+                Receipt will be emailed to{' '}
+                <strong className="text-gray-200">{maskedEmail ?? 'the email we have on file'}</strong>.
+              </p>
+            ) : (
             <div>
               <label className="mb-1.5 block text-sm font-medium text-gray-300">
                 Email for Invoice <span className="text-brand-primary">*</span>
@@ -983,6 +1180,7 @@ export default function FeesPortal() {
                 <p className="mt-1 text-xs text-gray-500">Your payment receipt / invoice will be sent here.</p>
               )}
             </div>
+            )}
 
             {/* Plan selector — Ruia */}
             {isRuia && (
@@ -1137,7 +1335,7 @@ export default function FeesPortal() {
                         ? 'border-brand-primary bg-brand-primary/10 text-brand-primary'
                         : 'border-gray-700 bg-gray-800 text-gray-400 hover:text-white',
                     )}>
-                    {m === 'BANK_TRANSFER' ? 'Bank' : m}
+                    {m === 'BANK_TRANSFER' ? 'Bank' : m === 'CASH' ? 'Cash' : m}
                   </button>
                 ))}
               </div>
@@ -1145,7 +1343,23 @@ export default function FeesPortal() {
 
             {/* Cash → which coach received it. Written into the payment note as
                 "Paid to <coach>" for the academy's records. */}
-            {method === 'CASH' && (
+            {cashByCoach && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-900/15 p-4">
+                <p className="flex items-center gap-2 font-semibold text-white">
+                  <Banknote size={18} className="text-emerald-400" /> Paying cash? Nothing to fill in.
+                </p>
+                <p className="mt-1.5 text-sm leading-relaxed text-emerald-100/90">
+                  Hand the cash to your coach at the court. They record it on the spot and your receipt
+                  comes by email.
+                </p>
+                <button type="button" onClick={() => setMethod('UPI')}
+                  className="mt-3 text-xs font-medium text-emerald-300 underline underline-offset-2">
+                  Pay by UPI instead
+                </button>
+              </div>
+            )}
+
+            {method === 'CASH' && isRuia && (
               <div>
                 <label className="mb-1.5 block text-sm font-medium text-gray-300">
                   Which coach did you give the cash to? <span className="text-brand-primary">*</span>
@@ -1161,11 +1375,13 @@ export default function FeesPortal() {
               </div>
             )}
 
+            {!cashByCoach && (
             <button onClick={handleContinueFromForm} disabled={!canContinueForm}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-primary py-3 font-semibold text-white transition hover:bg-brand-primary/90 disabled:opacity-50">
               {isRuia ? 'Choose Time Slot' : 'Continue to Payment'}
               <ChevronRight size={18} />
             </button>
+            )}
           </div>
         )}
 
@@ -1380,7 +1596,7 @@ export default function FeesPortal() {
                 if (!daysSatisfied) { setSlotError(`Please pick ${planDays?.pick ?? 0} preferred day${planDays?.pick === 1 ? '' : 's'}.`); return; }
                 if (!bookingOpen) { setSlotError("Bookings haven't opened yet — please wait a moment."); return; }
                 setSlotError('');
-                setStep('payment');
+                setPayPhase('choose'); setStep('payment');
               }}
               disabled={!selectedTimeSlot || slotPhone.length !== 10 || !daysSatisfied || !bookingOpen}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-primary py-3 font-semibold text-white transition hover:bg-brand-primary/90 disabled:opacity-50">
@@ -1390,210 +1606,105 @@ export default function FeesPortal() {
         )}
 
         {/* ── 5. Payment ───────────────────────────────────────────── */}
-        {step === 'payment' && selectedStudent && feeConfig && (
+        {!linkLoading && step === 'payment' && selectedStudent && feeConfig && (
           <div className="space-y-4">
-            <button onClick={() => setStep(isRuia ? 'slot' : 'form')}
-              className="flex items-center gap-1 text-sm text-gray-400 hover:text-white">
-              <ChevronLeft size={16} /> Back
-            </button>
-
-            {/* Three EQUAL ways to pay, not a QR buried above a "Step 1" button.
-                The old layout put the QR at the top and the deep-link button at
-                the bottom, so people scrolled past the QR, tapped the button,
-                and — when their UPI app rejected the VPA — had no idea scanning
-                was even an option. Each route is now its own labelled card. */}
-            {method === 'UPI' && (
-              <>
-                <div className="text-center">
-                  <p className="text-sm text-gray-400">Amount to pay</p>
-                  <p className="text-3xl font-bold text-white">
-                    {formatINR(effectiveAmount * 100, { withDecimals: false })}
-                  </p>
-                  <p className="mt-1 text-xs text-gray-500">Any one of the three ways below</p>
-                </div>
-
-                {/* 1 — Scan */}
-                <div className="rounded-xl border border-gray-700 bg-gray-800/40 p-4">
-                  <div className="mb-3 flex items-center gap-2">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-primary text-xs font-bold text-white">1</span>
-                    <p className="text-sm font-semibold text-white">Scan the QR code</p>
-                  </div>
-                  <UpiQrCode upiUrl={upiPayUrl} />
-                  <p className="mt-2 text-center text-xs text-gray-500">
-                    Open GPay / PhonePe / Paytm &rarr; Scan
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <div className="h-px flex-1 bg-gray-700" />
-                  <span className="text-xs font-medium text-gray-500">or</span>
-                  <div className="h-px flex-1 bg-gray-700" />
-                </div>
-
-                {/* 2 — Deep link. Kept, but no longer the only obvious route:
-                    it fails outright on some Android/PhonePe combinations with
-                    "receiver's VPA not available", which is what made the QR
-                    above worth surfacing properly. */}
-                <div className="rounded-xl border border-gray-700 bg-gray-800/40 p-4">
-                  <div className="mb-3 flex items-center gap-2">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-primary text-xs font-bold text-white">2</span>
-                    <p className="text-sm font-semibold text-white">Open your UPI app directly</p>
-                  </div>
-                  <a
-                    href={upiPayUrl}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3.5 text-base font-bold text-white shadow-lg shadow-blue-900/30 transition hover:bg-blue-500 active:scale-95"
-                  >
-                    <BadgeIndianRupee size={20} />
-                    Pay {formatINR(effectiveAmount * 100, { withDecimals: false })}
-                  </a>
-                  <p className="mt-2 text-center text-xs text-gray-500">
-                    If your app says &ldquo;receiver&rsquo;s VPA not available&rdquo;, use the QR above instead
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <div className="h-px flex-1 bg-gray-700" />
-                  <span className="text-xs font-medium text-gray-500">or</span>
-                  <div className="h-px flex-1 bg-gray-700" />
-                </div>
-
-                {/* 3 — Manual UPI ID, the fallback that always works. */}
-                <div className="rounded-xl border border-gray-700 bg-gray-800/40 p-4">
-                  <div className="mb-3 flex items-center gap-2">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-primary text-xs font-bold text-white">3</span>
-                    <p className="text-sm font-semibold text-white">Pay to this UPI ID</p>
-                  </div>
-                  <button
-                    onClick={async () => { await copyToClipboard(feeConfig.upiId); setUpiCopied(true); setTimeout(() => setUpiCopied(false), 2000); }}
-                    className="flex w-full items-center justify-between rounded-lg border border-gray-600 bg-gray-900/60 p-3 transition hover:border-gray-500"
-                  >
-                    <span className="font-mono text-sm text-white">{feeConfig.upiId}</span>
-                    <span className={cn(
-                      'flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold',
-                      upiCopied ? 'bg-green-600 text-white' : 'bg-gray-700 text-gray-200',
-                    )}>
-                      {upiCopied ? <><Check size={13} /> Copied</> : <><Copy size={13} /> Copy</>}
-                    </span>
-                  </button>
-                </div>
-
-                <div className="rounded-xl border border-amber-500/30 bg-amber-900/15 p-3">
-                  <p className="text-xs text-amber-200">
-                    <strong>After paying</strong>, upload your screenshot below and tap Submit.
-                    Your invoice is emailed within a few minutes.
-                  </p>
-                </div>
-              </>
+            {(payPhase === 'choose' || method !== 'UPI') && (
+              <button onClick={() => setStep(isRuia ? 'slot' : 'form')}
+                className="flex items-center gap-1 text-sm text-gray-400 hover:text-white">
+                <ChevronLeft size={16} /> Back
+              </button>
             )}
 
-            {method !== 'UPI' && (
-              <div className="rounded-xl border border-gray-700 bg-gray-800/50 p-4">
-                <h2 className="text-lg font-semibold text-white">
-                  {method === 'CASH' ? 'Cash Payment' : 'Bank Transfer'}
-                </h2>
-                <p className="mt-1 text-sm text-gray-400">
-                  {method === 'CASH'
-                    ? 'Please pay cash to your coach and submit below for record.'
-                    : 'Transfer to the academy bank account and upload proof below.'}
-                </p>
-              </div>
-            )}
-
-            {/* Screenshot */}
-            <div>
-              <label className="mb-1.5 block text-sm font-medium text-gray-300">
-                <Upload size={14} className="mr-1 inline" /> Payment Screenshot (optional)
-              </label>
-              <label className={cn(
-                'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed py-6 transition',
-                screenshotPreview ? 'border-green-500/50 bg-green-900/10' : 'border-gray-600 bg-gray-800/30 hover:border-gray-500',
-              )}>
-                {screenshotPreview
-                  ? <img src={screenshotPreview} alt="Preview" className="mb-2 h-32 rounded-lg object-contain" />
-                  : <Upload size={24} className="mb-2 text-gray-500" />}
-                <p className="text-sm text-gray-400">{screenshotPreview ? 'Tap to change' : 'Tap to upload'}</p>
-                <input type="file" accept="image/*" onChange={handleScreenshotChange} className="hidden" />
-              </label>
-            </div>
-
-            {submitError && (
-              <div className="flex items-center gap-2 rounded-lg bg-red-900/30 p-3 text-sm text-red-300">
-                <AlertCircle size={16} /> {submitError}
-              </div>
-            )}
-
-            {/* Summary */}
-            <div className="rounded-xl border border-gray-700 bg-gray-800/50 p-4 text-sm">
-              <p className="mb-2 font-medium text-gray-300">Summary</p>
-              <div className="space-y-1 text-gray-400">
-                <div className="flex justify-between"><span>Student</span><span className="text-white">{selectedStudent.name}</span></div>
-                <div className="flex justify-between"><span>Centre</span><span className="text-white">{selectedCentre?.name}</span></div>
-                <div className="flex justify-between">
-                  <span>{effectiveCycle === 'QUARTERLY' ? 'Covers' : 'Month'}</span>
-                  <span className="text-white">
+            {/* Who and what this payment is for — one glance, one tap to change. */}
+            <div className="rounded-xl border border-gray-700 bg-gray-800/50 p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate font-semibold text-white">{selectedStudent.name}</p>
+                  <p className="mt-0.5 truncate text-xs text-gray-400">
+                    {selectedCentre?.name}
+                    {selectedStudent.batchName && <> &middot; {selectedStudent.batchName}</>}
+                  </p>
+                  <p className="mt-1.5 text-sm text-gray-200">
+                    <Calendar size={13} className="mr-1 inline text-gray-400" />
                     {effectiveCycle === 'QUARTERLY'
                       ? formatCoverage(month, CYCLE_MONTHS.QUARTERLY)
                       : formatMonth(month)}
-                  </span>
+                    {isRuia && selectedTimeSlot && <> &middot; {formatTimeSlot(selectedTimeSlot)}</>}
+                  </p>
+                  {paidUpThrough && (
+                    <p className="mt-1 text-xs text-green-400">
+                      <Check size={12} className="mr-1 inline" />Paid up to {formatMonth(paidUpThrough)}
+                    </p>
+                  )}
                 </div>
-                {isRuia && selectedPlanType && (
-                  <>
-                    <div className="flex justify-between">
-                      <span>Plan</span>
-                      <span className="text-white">{SLOT_PLANS.find((p) => p.planType === selectedPlanType)?.label}</span>
-                    </div>
-                    {selectedTimeSlot && (
-                      <div className="flex justify-between">
-                        <span>Time Slot</span>
-                        <span className="text-white">{formatTimeSlot(selectedTimeSlot)}</span>
-                      </div>
-                    )}
-                  </>
+                {payPhase === 'choose' && (
+                  <button onClick={() => setStep('form')}
+                    className="flex shrink-0 items-center gap-1 rounded-lg border border-gray-600 bg-gray-700/60 px-2.5 py-1.5 text-xs text-gray-200 transition hover:text-white">
+                    <Pencil size={12} /> Change
+                  </button>
                 )}
-                <div className="flex justify-between"><span>Method</span><span className="text-white">{method === 'BANK_TRANSFER' ? 'Bank Transfer' : method}</span></div>
-                {method === 'CASH' && selectedCoach && (
-                  <div className="flex justify-between"><span>Paid to</span><span className="text-white">{selectedCoach}</span></div>
-                )}
-                <div className="mt-2 flex justify-between border-t border-gray-700 pt-2">
-                  <span className="font-medium text-white">Total</span>
-                  <span className="text-lg font-bold text-brand-primary">
-                    {formatINR(effectiveAmount * 100, { withDecimals: false })}
-                  </span>
-                </div>
               </div>
             </div>
 
-            {/* The deep link lives with the QR and the UPI ID above, as one of
-                three equal options. It used to be duplicated down here as
-                "Step 1", which implied paying and submitting were a sequence —
-                misleading for the many parents who pay first and only then open
-                this page to submit proof. */}
+            {method === 'UPI' ? (
+              <UpiPayPanel
+                phase={payPhase}
+                setPhase={setPayPhase}
+                amountRupees={effectiveAmount}
+                upiId={feeConfig.upiId}
+                upiUrl={upiPayUrl}
+                studentId={selectedStudent.studentId}
+                studentName={selectedStudent.name}
+                centreCode={selectedCentre!.centreCode!}
+                centreName={selectedCentre!.name}
+                month={month}
+                monthLabel={effectiveCycle === 'QUARTERLY' ? formatCoverage(month, CYCLE_MONTHS.QUARTERLY) : formatMonth(month)}
+                billingCycle={effectiveCycle}
+                intentId={intentId}
+                setIntentId={setIntentId}
+                submitting={submitting}
+                submitError={submitError}
+                blockedReason={ruiaBlockedReason}
+                onConfirmPaid={(o) => handleSubmit(o)}
+                screenshotSlot={screenshotPicker}
+              />
+            ) : (
+              <>
+                <div className="rounded-xl border border-gray-700 bg-gray-800/50 p-4">
+                  <h2 className="text-lg font-semibold text-white">
+                    {method === 'CASH' ? 'Cash Payment' : 'Bank Transfer'}
+                  </h2>
+                  <p className="mt-1 text-sm text-gray-400">
+                    {method === 'CASH'
+                      ? 'Please pay cash to your coach and submit below for record.'
+                      : 'Transfer to the academy bank account and upload proof below.'}
+                  </p>
+                  <p className="mt-3 text-2xl font-bold text-white">
+                    {formatINR(effectiveAmount * 100, { withDecimals: false })}
+                  </p>
+                </div>
 
-            {/* Submit is NEVER gated on having tapped the pay link — that link is
-                just a convenience shortcut. If Submit is disabled, something
-                specific is missing; say what, so a parent who already paid
-                elsewhere isn't left guessing. */}
-            {isRuia && !canSubmit && !submitting && (
-              <p className="text-center text-xs text-amber-400">
-                {!bookingOpen
-                  ? "Bookings haven't opened yet — please wait a moment."
-                  : slotPhone.length !== 10
-                    ? 'Go back and enter a valid 10-digit phone number.'
-                    : !selectedTimeSlot
-                      ? 'Go back and select a time slot.'
-                      : !daysSatisfied
-                        ? 'Go back and finish selecting your preferred days.'
-                        : !cashCoachSatisfied
-                          ? "Enter the coach's name above."
-                          : ''}
-              </p>
+                {screenshotPicker}
+
+                {submitError && (
+                  <div className="flex items-center gap-2 rounded-lg bg-red-900/30 p-3 text-sm text-red-300">
+                    <AlertCircle size={16} /> {submitError}
+                  </div>
+                )}
+
+                {isRuia && !canSubmit && !submitting && (
+                  <p className="text-center text-xs text-amber-400">
+                    {ruiaBlockedReason ?? (!cashCoachSatisfied ? "Enter the coach's name above." : '')}
+                  </p>
+                )}
+
+                <button onClick={() => handleSubmit()} disabled={submitting || !canSubmit}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-green-600 py-3 font-semibold text-white transition hover:bg-green-500 disabled:opacity-50">
+                  {submitting ? <Loader2 size={18} className="animate-spin" /> : <Receipt size={18} />}
+                  {submitting ? 'Submitting...' : 'Submit Payment'}
+                </button>
+              </>
             )}
-
-            <button onClick={handleSubmit} disabled={submitting || !canSubmit}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-green-600 py-3 font-semibold text-white transition hover:bg-green-500 disabled:opacity-50">
-              {submitting ? <Loader2 size={18} className="animate-spin" /> : <Receipt size={18} />}
-              {submitting ? 'Submitting...' : 'Submit Payment'}
-            </button>
           </div>
         )}
 
@@ -1634,9 +1745,15 @@ export default function FeesPortal() {
                 ? 'Keep your payment screenshot handy in case the centre manager asks for it.'
                 : 'An invoice will be sent to your registered email shortly.'}
             </p>
+            {result.feeLinkToken && (
+              <p className="rounded-xl border border-gray-700 bg-gray-800/40 p-3 text-xs text-gray-400">
+                Next time, this phone opens straight on {result.studentName}&apos;s payment. The receipt email
+                also has a personal link that does the same on any phone.
+              </p>
+            )}
             <button onClick={handleReset}
               className="flex w-full items-center justify-center gap-2 rounded-xl border border-gray-700 bg-gray-800 py-3 font-semibold text-white transition hover:bg-gray-700">
-              Pay for Another Month
+              Done
             </button>
           </div>
         )}

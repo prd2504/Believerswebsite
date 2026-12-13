@@ -20,6 +20,11 @@ export const submitFeePaymentSchema = z.object({
   // Monthly (default) or quarterly. Absent means monthly, so every existing
   // caller — including the legacy Apps Script form — keeps working untouched.
   billingCycle: z.enum(['MONTHLY', 'QUARTERLY']).optional(),
+  // The fees-page attempt this payment completes (see feeIntent.ts).
+  intentId: z.string().max(64).optional().nullable(),
+  // The parent says money left their account but the UPI app showed failed
+  // or pending. Recorded, but held for an admin to check the bank first.
+  payerUnsure: z.boolean().optional(),
 }).refine(
   (d) => d.studentId || d.studentName || d.externalStudentId || d.phone,
   { message: 'At least one of studentId, studentName, externalStudentId, or phone is required' },

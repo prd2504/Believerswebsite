@@ -3,6 +3,7 @@ import { logger } from 'firebase-functions';
 import { db } from '../admin.js';
 import { searchStudentsSchema } from './validation.js';
 import { checkRateLimit } from './rateLimiter.js';
+import { enrichStudentForFees } from './feeLink.js';
 
 /**
  * Returns all ACTIVE / ON_HOLD students for a centre so the /fees page can do
@@ -11,14 +12,6 @@ import { checkRateLimit } from './rateLimiter.js';
  *
  *   GET /searchStudents?centreCode=DAD
  */
-
-function maskPhone(phone: string | null | undefined): string {
-  if (!phone) return '—';
-  const digits = String(phone).replace(/\D/g, '');
-  const local = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits;
-  if (local.length < 6) return '—';
-  return `${local.slice(0, 2)}****${local.slice(-4)}`;
-}
 
 export const searchStudents = onRequest(
   {
@@ -64,48 +57,7 @@ export const searchStudents = onRequest(
         .map((d) => ({ id: d.id, ...d.data() }))
         .filter((s: any) => s.status === 'ACTIVE' || s.status === 'ON_HOLD');
 
-      const results = await Promise.all(
-        matches.map(async (s: any) => {
-          const enrollSnap = await db
-            .collection('enrollments')
-            .where('studentId', '==', s.id)
-            .where('status', '==', 'ACTIVE')
-            .limit(1)
-            .get();
-
-          let batchName = '';
-          let monthlyFeeRupees = 0;
-          let daysPerWeek = 0;
-          let frequencyPlans: Array<{ daysPerWeek: number; monthlyFeePaise: number }> = [];
-
-          if (!enrollSnap.empty) {
-            const enroll = enrollSnap.docs[0].data();
-            monthlyFeeRupees = Math.round((enroll.monthlyFeePaise ?? 0) / 100);
-            daysPerWeek = enroll.daysPerWeek ?? 0;
-
-            const batchDoc = await db.collection('batches').doc(enroll.batchId).get();
-            if (batchDoc.exists) {
-              const batchData = batchDoc.data()!;
-              batchName = batchData.name ?? '';
-              frequencyPlans = (batchData.frequencyPlans ?? []).map((p: any) => ({
-                daysPerWeek: Number(p.daysPerWeek),
-                monthlyFeePaise: Number(p.monthlyFeePaise),
-              }));
-            }
-          }
-
-          return {
-            studentId: s.id,
-            name: s.name,
-            maskedPhone: maskPhone(s.phone),
-            externalStudentId: s.externalStudentId ?? null,
-            batchName,
-            monthlyFeeRupees,
-            daysPerWeek,
-            frequencyPlans,
-          };
-        }),
-      );
+      const results = await Promise.all(matches.map((s: any) => enrichStudentForFees(s)));
 
       results.sort((a, b) => a.name.localeCompare(b.name));
 

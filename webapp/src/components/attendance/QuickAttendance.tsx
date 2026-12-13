@@ -38,6 +38,7 @@ import {
 import { getBatchRosterForDay } from '@/services/enrollmentService';
 import { getStudentById, getAllStudents } from '@/services/studentService';
 import { PasteListPanel, type PasteApplyPlan } from '@/components/attendance/PasteListPanel';
+import { CashDialog } from '@/components/attendance/CashDialog';
 
 const STATUS_OPTIONS: {
   value: AttendanceStatus;
@@ -66,7 +67,12 @@ interface QuickRow {
   feeState?: RegisterFeeState;
   /** Why an enrolled student is not on today's register. */
   offReason?: 'UNPAID' | 'NO_DAYS';
+  /** Monthly fee on the enrolment, for the "Cash received" default. */
+  monthlyFeePaise?: number;
 }
+
+/** Fee states where a coach may take cash at the court. */
+const CASH_STATES: RegisterFeeState[] = ['DUE', 'NEW', 'UNPAID'];
 
 const FEE_TAG: Partial<Record<RegisterFeeState, [string, string]>> = {
   DUE: ['Fee due', 'bg-amber-100 text-amber-800'],
@@ -133,6 +139,8 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
   const [notHeldFor, setNotHeldFor] = useState<string | null>(null);
   /** batchId → why nobody is on its register today (shown under the batch). */
   const [emptyWhy, setEmptyWhy] = useState<Map<string, string>>(new Map());
+  // "Cash received" dialog for this row.
+  const [cashFor, setCashFor] = useState<QuickRow | null>(null);
 
   const dayOfWeek = useMemo(() => dayOfWeekFromIso(sessionDate), [sessionDate]);
 
@@ -311,6 +319,7 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
               note: r?.note ?? '',
               timeSlot,
               feeState,
+              monthlyFeePaise: enrollment.monthlyFeePaise ?? 0,
             };
             // Already marked (an earlier save) stays put; otherwise only the
             // expected go on the register — the rest wait in "Not paid".
@@ -838,6 +847,16 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
                                   {FEE_TAG[row.feeState]![0]}
                                 </span>
                               )}
+                              {row.studentId && row.feeState && CASH_STATES.includes(row.feeState) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCashFor(row)}
+                                  disabled={saving}
+                                  className="shrink-0 rounded-full border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50"
+                                >
+                                  ₹ Cash
+                                </button>
+                              )}
                               {row.attendeeType !== 'REGULAR' && (
                                 <span className={cn(
                                   'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
@@ -934,9 +953,21 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
                     <span className={cn('ml-1.5 text-xs', row.offReason === 'NO_DAYS' ? 'text-amber-700' : 'text-gray-400')}>
                       {row.offReason === 'NO_DAYS'
                         ? 'Days not set in Roster'
-                        : `Not paid for ${formatMonthLabel(sessionDate.slice(0, 7))}`}
+                        : row.feeState === 'PAID'
+                          ? 'Cash recorded'
+                          : `Not paid for ${formatMonthLabel(sessionDate.slice(0, 7))}`}
                     </span>
                   </p>
+                  {row.studentId && row.offReason === 'UNPAID' && row.feeState !== 'PAID' && (
+                    <button
+                      type="button"
+                      onClick={() => setCashFor(row)}
+                      className="shrink-0 rounded-full border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                      disabled={saving}
+                    >
+                      ₹ Cash
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => cameToday(row)}
@@ -950,6 +981,23 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
             </div>
           )}
         </div>
+      )}
+
+      {cashFor && cashFor.studentId && (
+        <CashDialog
+          studentId={cashFor.studentId}
+          studentName={cashFor.displayName}
+          batchId={cashFor.batchId}
+          month={sessionDate.slice(0, 7)}
+          monthlyFeePaise={cashFor.monthlyFeePaise ?? 0}
+          onClose={() => setCashFor(null)}
+          onRecorded={() => {
+            const key = cashFor.key;
+            setRows((prev) => prev.map((r) => (r.key === key ? { ...r, feeState: 'PAID' } : r)));
+            setOffRegister((prev) => prev.map((r) => (r.key === key ? { ...r, feeState: 'PAID' } : r)));
+            setCashFor(null);
+          }}
+        />
       )}
 
       {/* Add attendee */}

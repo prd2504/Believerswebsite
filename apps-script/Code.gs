@@ -76,6 +76,9 @@ var WEBSITE_URL  = "https://www.bbashuttle.com";
 var FEE_URL      = "https://www.bbashuttle.com/fees";
 
 var FIREBASE_SYNC_URL = "https://asia-south1-bba-sports-prod.cloudfunctions.net/submitFeePayment";
+// Personal fee links (Student_ID → link), so each reminder opens that
+// student's own payment page. Same API key as the sync above.
+var FEE_LINKS_URL = "https://asia-south1-bba-sports-prod.cloudfunctions.net/feeLinkAdmin";
 // ⚠️ SECURITY: the old key is in git history and should be rotated — generate
 // a new random string, set it as SHEETS_API_KEY in functions/.env, redeploy
 // the Cloud Functions, THEN set the same value in Script Properties.
@@ -1368,6 +1371,8 @@ function sendFeeReminders() {
     if (when === todayKey) alreadySentToday[String(r[4])] = true;  // notes col holds the Student_ID
   });
 
+  var feeLinks = fetchFeeLinks();
+
   var contactMap = {};
   getSheet(SHEETS.PLAYERS).getDataRange().getValues().slice(1).forEach(function(p) {
     contactMap[p[0]] = { email: p[3], mobile: p[2] };
@@ -1396,9 +1401,13 @@ function sendFeeReminders() {
         (isLate
           ? "Fees were due on the " + FEE_DUE_DAY + "th. A late fee of ₹250 applies to payments after the due date.\n\n"
           : "") +
-        "Pay here: " + FEE_URL + "\n\n" +
-        "Already paid? Please make sure you filled the form at " + FEE_URL +
-        " — a payment that isn't logged there is not recorded against your name.\n\n" +
+        (feeLinks[studentID]
+          ? "Pay here (your own link, everything is filled in): " + feeLinks[studentID] + "\n\n" +
+            "Already paid by UPI? Open the same link and tap \"I've already paid\".\n" +
+            "Paying cash? Hand it to your coach at the court. They record it and you get a receipt.\n\n"
+          : "Pay here: " + FEE_URL + "\n\n" +
+            "Already paid? Please make sure you filled the form at " + FEE_URL +
+            " — a payment that isn't logged there is not recorded against your name.\n\n") +
         "For queries contact " + CONTACT_NAME + " at " + CONTACT_MOBILE + ".\n\n" +
         "Regards,\n" + CONTACT_NAME + "\nBBA Sports Academy";
 
@@ -1954,6 +1963,33 @@ function syncPaymentToFirebase(payload) {
   } catch (err) {
     adminLog("FIREBASE_SYNC_FAILED", payload.studentName || "Unknown", payload.centreName || "Unknown",
       (payload.externalInvoiceNo || "?") + " · exception: " + err.toString());
+  }
+}
+
+/**
+ * Student_ID → personal fee link, from the app. Any failure returns {} and the
+ * reminders fall back to the general fees page, so a broken link service can
+ * never stop reminders going out.
+ */
+function fetchFeeLinks() {
+  var apiKey = getFirebaseApiKey();
+  if (!apiKey) return {};
+  try {
+    var res = UrlFetchApp.fetch(FEE_LINKS_URL, {
+      method: "post",
+      contentType: "application/json",
+      headers: { "x-api-key": apiKey },
+      payload: JSON.stringify({ action: "all" }),
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() !== 200) {
+      adminLog("Fee links unavailable", "All centres", "", "status " + res.getResponseCode());
+      return {};
+    }
+    return JSON.parse(res.getContentText()).links || {};
+  } catch (err) {
+    adminLog("Fee links unavailable", "All centres", "", err.toString());
+    return {};
   }
 }
 

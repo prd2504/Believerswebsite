@@ -72,6 +72,7 @@ import { getAllStudents } from '@/services/studentService';
 import { PaymentCard } from '@/components/payments/PaymentCard';
 import { RenewalsTab } from '@/components/payments/RenewalsTab';
 import { PendingFeesTab } from '@/components/payments/PendingFeesTab';
+import { CashAndUpiPanel } from '@/components/payments/CashAndUpiPanel';
 import { PaymentForm } from '@/components/payments/PaymentForm';
 import { EmptyState } from '@/components/common/EmptyState';
 import { CardSkeleton } from '@/components/common/LoadingSkeleton';
@@ -1683,6 +1684,8 @@ export default function PaymentsPage() {
         <SlotBookingsTab centres={centres} profile={profile} />
       ) : (
       <>
+      {profile && <CashAndUpiPanel studentNames={studentMap} userId={profile.id} />}
+
       {/* Header */}
       <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>

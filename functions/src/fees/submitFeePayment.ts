@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { submitFeePaymentSchema } from './validation.js';
 import { checkRateLimit } from './rateLimiter.js';
 import { assignExternalStudentId, generateExternalInvoiceNo } from './invoiceCounter.js';
+import { ensureFeeLinkToken } from './feeLink.js';
 import {
   CYCLE_MONTHS,
   coverageEndMonth,
@@ -312,6 +313,7 @@ export const submitFeePayment = onRequest(
         if (input.centreCode === RUIA_CENTRE_CODE) SLOT_PLANS.forEach((p) => monthly.push(p.amountPaise));
         const known = knownFeeAmountsPaise(monthly);
         needsVerification = known.size > 0 && !known.has(totalPaise);
+        if (input.payerUnsure) needsVerification = true;
         if (needsVerification) {
           logger.warn('[submitFeePayment] amount matches no plan — held for verification', {
             studentId: student.id, centreCode: input.centreCode, amountPaise: totalPaise,
@@ -348,7 +350,9 @@ export const submitFeePayment = onRequest(
         paidAt: needsVerification ? null : now,
         ...(needsVerification ? {
           needsVerification: true,
-          verificationReason: `Amount ₹${input.amountRupees} does not match any plan price — check the payment, then Mark Paid.`,
+          verificationReason: input.payerUnsure
+            ? 'Parent says the money was debited but their UPI app showed failed or pending. Check the bank statement, then Mark Paid.'
+            : `Amount ₹${input.amountRupees} does not match any plan price — check the payment, then Mark Paid.`,
         } : {}),
         razorpayOrderId: null,
         razorpayPaymentId: null,
@@ -383,6 +387,19 @@ export const submitFeePayment = onRequest(
         source: paymentSource,
       });
 
+      if (input.intentId) {
+        await db.collection('feeIntents').doc(input.intentId)
+          .update({ status: 'CONFIRMED', paymentId: paymentRef.id, confirmedAt: now })
+          .catch(() => undefined); // an attempt that can't be found is no reason to fail a payment
+      }
+
+      // The page keeps this so the parent's next visit opens on their own
+      // payment screen. Never fatal.
+      let feeLinkToken: string | null = null;
+      if (!isSheets) {
+        feeLinkToken = await ensureFeeLinkToken(student.id).catch(() => null);
+      }
+
       // Google Sheets sync (Player_Directory, Invoice_Log, Payments_<centre>,
       // Centre_Config mirror, admin_logs) + invoice/welcome emails are handled
       // asynchronously by the onFeePaymentCreated Firestore trigger, so the
@@ -396,6 +413,7 @@ export const submitFeePayment = onRequest(
         externalStudentId,
         studentName: student.name,
         pendingVerification: needsVerification,
+        feeLinkToken,
       });
     } catch (err) {
       logger.error('[submitFeePayment] error', { err });

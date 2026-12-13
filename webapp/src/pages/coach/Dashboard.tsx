@@ -17,6 +17,8 @@ import { getSessionsByDateRange } from '@/services/attendanceService';
 import { CardSkeleton } from '@/components/common/LoadingSkeleton';
 import { summariseCoachMonth, type CoachMonthSummary, type TodayStatus } from '@/lib/coachSessions';
 import { formatMonthLabel, istNow } from '@bba/shared';
+import { getMyCashHeld, type CashPaymentRow } from '@/services/feePayService';
+import { getAllStudents } from '@/services/studentService';
 
 const TODAY_STYLE: Record<TodayStatus, { label: string; cls: string; icon: React.ReactNode }> = {
   SAVED: { label: 'Register saved', cls: 'bg-green-100 text-green-700', icon: <CheckCircle2 size={13} /> },
@@ -35,6 +37,7 @@ export default function CoachDashboard() {
   const [summary, setSummary] = useState<CoachMonthSummary | null>(null);
   const [batchCount, setBatchCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [cash, setCash] = useState<{ rows: CashPaymentRow[]; names: Map<string, string> } | null>(null);
   const today = istNow().date;
 
   const load = useCallback(async () => {
@@ -56,6 +59,19 @@ export default function CoachDashboard() {
         today,
         nowMs: Date.now(),
       }));
+      // Cash taken at the court and not yet handed in. A failure here must not
+      // blank the rest of the home screen.
+      try {
+        const rows = await getMyCashHeld(profile.id);
+        if (rows.length) {
+          const students = await getAllStudents().catch(() => []);
+          setCash({ rows, names: new Map(students.map((st) => [st.id, st.name])) });
+        } else {
+          setCash(null);
+        }
+      } catch (e) {
+        console.warn('[coach] cash held unavailable', e);
+      }
     } catch (err) {
       console.error(err);
       toast.error('Failed to load dashboard');
@@ -187,6 +203,33 @@ export default function CoachDashboard() {
           </div>
         </div>
       )}
+
+      {cash && cash.rows.length > 0 && (() => {
+        const total = cash.rows.reduce((t, r) => t + r.totalAmountPaise, 0);
+        return (
+          <div className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+            <p className="flex items-center justify-between text-sm font-semibold text-emerald-900">
+              <span className="flex items-center gap-1.5"><Banknote size={15} /> Cash with you</span>
+              <span>₹{Math.round(total / 100).toLocaleString('en-IN')}</span>
+            </p>
+            <p className="mt-0.5 text-xs text-emerald-800">
+              Hand this to the office. It clears from here once they mark it received.
+            </p>
+            <div className="mt-2 space-y-1">
+              {cash.rows.slice(0, 8).map((r) => (
+                <div key={r.id} className="flex items-center justify-between rounded-lg bg-white px-3 py-1.5 text-xs">
+                  <span className="min-w-0 truncate text-brand-secondary">
+                    {cash.names.get(r.studentId) ?? 'Student'}
+                    <span className="ml-1.5 text-gray-400">{formatMonthLabel(r.month)}</span>
+                  </span>
+                  <span className="shrink-0 font-medium text-emerald-800">₹{Math.round(r.totalAmountPaise / 100).toLocaleString('en-IN')}</span>
+                </div>
+              ))}
+              {cash.rows.length > 8 && <p className="text-xs text-emerald-800">+ {cash.rows.length - 8} more</p>}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Quick actions */}
       <div className="grid grid-cols-2 gap-3">

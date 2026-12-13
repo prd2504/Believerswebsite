@@ -66,6 +66,8 @@ export interface InvoiceEmailParams {
   passUrl?: string | null;
   /** "OCTOBER 2026" — what the pass will say across the top. */
   passMonthLabel?: string | null;
+  /** The student's personal fee link — next month's payment in a couple of taps. */
+  feeLinkUrl?: string | null;
 }
 
 export function buildInvoiceHtml(p: InvoiceEmailParams): string {
@@ -182,6 +184,20 @@ export function buildInvoiceHtml(p: InvoiceEmailParams): string {
       <p style="margin:10px 0 0;font-size:10px;color:#94a3b8">
         The pass updates itself &mdash; the same link works next month once fees are paid.
       </p>
+    </div>
+  </div>` : ''}
+
+  ${p.feeLinkUrl ? `<!-- Personal fee link -->
+  <div style="padding:0 24px 20px">
+    <div style="border:1px solid #e2e8f0;border-radius:10px;padding:14px 18px;text-align:center">
+      <p style="margin:0;font-size:13px;font-weight:700;color:#0f172a">Next time, pay in two taps</p>
+      <p style="margin:6px 0 0;font-size:12px;color:#475569;line-height:1.6">
+        This link opens your own payment page with everything filled in. Save it or keep this email.
+      </p>
+      <a href="${p.feeLinkUrl}" style="display:inline-block;margin-top:10px;background:#0f172a;color:#ffffff;
+         padding:10px 22px;border-radius:8px;font-size:13px;font-weight:700;text-decoration:none">
+        My fee payment link
+      </a>
     </div>
   </div>` : ''}
 

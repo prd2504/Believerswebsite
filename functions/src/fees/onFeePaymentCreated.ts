@@ -8,6 +8,7 @@ import { sendMail } from './mailer.js';
 import { ensurePassToken } from '../passes/gatePassApi.js';
 import { GATE_PASS_CENTRE_CODE, GATE_PASS_LAUNCH_MONTH, isFeeExemptCentre } from '@bba/shared';
 import { generateExternalInvoiceNo } from './invoiceCounter.js';
+import { ensureFeeLinkToken, studentFeeLink } from './feeLink.js';
 
 function monthLabel(ym: string): string {
   const [y, m] = ym.split('-').map(Number);
@@ -129,7 +130,8 @@ export const onFeePaymentCreated = onDocumentWritten(
 
     // The public /fees page, and payments recorded by an admin in the app.
     // (SHEETS_FORM rows are written by the Apps Script itself.)
-    if (after.paymentSource !== 'PUBLIC_FEES_PAGE' && after.paymentSource !== 'ADMIN_MANUAL') return;
+    // Cash recorded from the register by a coach or the manager gets the same receipt.
+    if (!['PUBLIC_FEES_PAGE', 'ADMIN_MANUAL', 'COACH_CASH'].includes(String(after.paymentSource))) return;
     if (after.status !== 'PAID') return;
 
     // Fire once — only when status transitions into PAID.
@@ -312,6 +314,13 @@ export const onFeePaymentCreated = onDocumentWritten(
       logger.warn('[onFeePaymentCreated] could not attach a gate pass', { studentId, err });
     }
 
+    let feeLinkUrl: string | null = null;
+    try {
+      feeLinkUrl = studentFeeLink(await ensureFeeLinkToken(studentId));
+    } catch (err) {
+      logger.warn('[onFeePaymentCreated] could not attach a fee link', { studentId, err });
+    }
+
     try {
       const html = buildInvoiceHtml({
         studentName,
@@ -328,6 +337,7 @@ export const onFeePaymentCreated = onDocumentWritten(
         paymentDate: after.paidAt as string | null,
         passUrl,
         passMonthLabel,
+        feeLinkUrl,
       });
       const result = await sendMail({ to: recipientEmail, subject: `Fee Receipt — ${month} | BBA Sports`, html });
       logger.info(`[onFeePaymentCreated] Invoice email sent to ${recipientEmail} — ${month}`, { result });

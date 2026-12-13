@@ -197,8 +197,11 @@ service cloud.firestore {
 
     // ── /payments/{paymentId} ─────────────────────────────────────────────────────────────
     match /payments/{paymentId} {
-      // Coaches cannot see payment data
+      // Coaches cannot see payment data — except the cash they took
+      // themselves at the court, so they can see what they still hold.
       allow read: if isAdminLike() || (
+        isCoach() && resource.data.cashCollectedBy.uid == uid()
+      ) || (
         isStudentOrParent() && (
           resource.data.studentId in getUserDoc().data.linkedStudentIds ||
           resource.data.studentId == uid()
@@ -207,6 +210,20 @@ service cloud.firestore {
       allow create: if isAdminLike();
       allow update: if isAdminLike();
       allow delete: if isSuperAdmin();
+    }
+
+    // ── Fees page: payment attempts and UPI problem reports ───────────────────────────────
+    // Written only by Cloud Functions (feeIntent / submitFeePayment).
+    match /feeIntents/{intentId} {
+      allow read: if isAdminLike();
+      allow write: if false;
+    }
+    match /upiIssues/{issueId} {
+      allow read: if isAdminLike();
+      // Admins only ever mark a report sorted.
+      allow update: if isAdminLike()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedAt', 'resolvedBy']);
+      allow create, delete: if false;
     }
 
     // ── /progress/{studentId}/scores & reports ────────────────────────────────────────────

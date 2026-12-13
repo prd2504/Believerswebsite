@@ -32,6 +32,11 @@ export { lookupStudent } from './fees/lookupStudent.js';
 export { listCentres } from './fees/listCentres.js';
 export { searchStudents } from './fees/searchStudents.js';
 export { registerStudent } from './fees/registerStudent.js';
+// Personal fee links (/fees?k=…), payment attempts + UPI problem reports, and
+// cash recorded by coaches from the register.
+export { feeLink, feeLinkAdmin } from './fees/feeLink.js';
+export { feeIntent } from './fees/feeIntent.js';
+export { recordCashPayment } from './fees/recordCashPayment.js';
 
 // --- Student data-integrity tools (admin login or API key required) --------------------
 export { findDuplicateStudents } from './fees/findDuplicateStudents.js';

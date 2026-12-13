@@ -28,6 +28,7 @@ import {
   NEW_JOINER_GRACE_DAYS,
   isFeeExemptCentre,
   centreClosureOn,
+  summariseCashHeld,
   type AttendanceDailyDocument,
   type AttendanceDailySession,
 } from '@bba/shared';
@@ -414,6 +415,44 @@ async function paymentsAwaitingVerification(ctx: DayContext): Promise<string[]> 
   });
 }
 
+/** Cash taken at the court that hasn't been handed in yet, per collector. */
+async function cashWithCollectors(): Promise<string[]> {
+  const snap = await db.collection('payments').where('cashStatus', '==', 'WITH_COLLECTOR').get();
+  const held = summariseCashHeld(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+  return held.map((h) => `${h.name} ₹${Math.round(h.totalPaise / 100).toLocaleString('en-IN')} (${h.count})`);
+}
+
+/**
+ * Parents who tapped Pay and went to their UPI app but never came back to
+ * confirm — in the last 3 days, started over 2 hours ago, and with no payment
+ * for that month since. Usually paid and forgot; worth matching to the bank.
+ */
+async function unconfirmedAttempts(nowMs: number): Promise<string[]> {
+  const since = new Date(nowMs - 3 * 86_400_000).toISOString();
+  const before = new Date(nowMs - 2 * 3_600_000).toISOString();
+  const snap = await db.collection('feeIntents').where('startedAt', '>=', since).get();
+  const open = snap.docs.map((d) => d.data()).filter((i) => i.status === 'STARTED' && String(i.startedAt) <= before);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const i of open) {
+    const key = `${i.studentId}_${i.month}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const paid = await db.collection('payments').where('studentId', '==', i.studentId).where('month', '==', i.month).limit(1).get();
+    if (!paid.empty) continue;
+    out.push(`${i.studentName} ₹${Math.round(i.amountPaise / 100)} (${i.centreCode})`);
+  }
+  return out;
+}
+
+async function openUpiIssues(): Promise<string[]> {
+  const snap = await db.collection('upiIssues').where('status', '==', 'OPEN').get();
+  return snap.docs.map((d) => {
+    const i = d.data();
+    return `${i.studentName} (${i.centreCode}, ₹${Math.round(i.amountPaise / 100)})`;
+  });
+}
+
 async function unsyncedPayments(ctx: DayContext): Promise<string[]> {
   const snap = await db.collection('payments').where('sheetSync.status', '==', 'FAILED').get();
   return snap.docs.map((d) => {
@@ -456,6 +495,18 @@ export async function runNightlyDigest(date: string, opts: { send: boolean }) {
   const coaches = await step('coach punctuality', problems, [] as CoachTally[], () => coachMonthToDate(ctx, daily.sessions));
   const unsynced = await step('spreadsheet check', problems, [] as string[], () => unsyncedPayments(ctx));
   const toVerify = await step('payments awaiting verification', problems, [] as string[], () => paymentsAwaitingVerification(ctx));
+  const cashHeld = await step('cash with coaches', problems, [] as string[], () => cashWithCollectors());
+  const unconfirmed = await step('unconfirmed UPI attempts', problems, [] as string[], () => unconfirmedAttempts(nowMs));
+  const upiProblems = await step('UPI problems', problems, [] as string[], () => openUpiIssues());
+  if (cashHeld.length) {
+    problems.unshift(`Cash taken at the court, not yet handed in: ${cashHeld.map(esc).join(', ')}. Mark it received in Admin → Payments → Cash with coaches.`);
+  }
+  if (unconfirmed.length) {
+    problems.unshift(`<strong>${unconfirmed.length}</strong> parent${unconfirmed.length === 1 ? '' : 's'} opened their UPI app to pay but never confirmed on the page — check the bank for: ${unconfirmed.slice(0, 15).map(esc).join(', ')}`);
+  }
+  if (upiProblems.length) {
+    problems.unshift(`<strong>${upiProblems.length}</strong> UPI problem${upiProblems.length === 1 ? '' : 's'} reported and not marked sorted: ${upiProblems.slice(0, 15).map(esc).join(', ')}`);
+  }
   if (toVerify.length) {
     problems.unshift(`<strong>${toVerify.length}</strong> online payment${toVerify.length === 1 ? '' : 's'} with an unusual amount await${toVerify.length === 1 ? 's' : ''} verification in Admin → Payments: ${toVerify.slice(0, 15).map(esc).join(', ')}`);
   }

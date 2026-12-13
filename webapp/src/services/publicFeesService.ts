@@ -39,6 +39,8 @@ export interface FeeSubmissionResult {
   studentName: string;
   /** The amount matched no plan price, so the payment awaits admin verification. */
   pendingVerification?: boolean;
+  /** Opens this student's own payment screen next time — kept on the phone. */
+  feeLinkToken?: string | null;
 }
 
 export interface CentreOption {
@@ -58,6 +60,8 @@ export interface StudentSearchResult {
   daysPerWeek: number;
   /** Available frequency plans from the student's batch (empty for new registrations). */
   frequencyPlans: Array<{ daysPerWeek: number; monthlyFeePaise: number }>;
+  /** An email is on file, so the receipt has somewhere to go without asking. */
+  hasEmail?: boolean;
 }
 
 export interface RegisterStudentResult {
@@ -159,6 +163,10 @@ export async function submitFeePayment(input: {
   /** MONTHLY (default) or QUARTERLY. The backend derives the coverage window
    *  from this and rejects anything overlapping an existing payment. */
   billingCycle?: 'MONTHLY' | 'QUARTERLY';
+  /** The Pay-button attempt this confirms. */
+  intentId?: string | null;
+  /** Money debited but the UPI app said failed/pending — held for an admin to check. */
+  payerUnsure?: boolean;
 }): Promise<FeeSubmissionResult> {
   const res = await fetch(`${FUNCTIONS_BASE}/submitFeePayment`, {
     method: 'POST',

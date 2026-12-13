@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { Plus, Users, Search, UserPlus, Download } from 'lucide-react';
+import { Plus, Users, Search, UserPlus, Download, Link2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/hooks/useAuth';
 import {
@@ -24,6 +24,7 @@ import { StatusChangeDialog } from '@/components/students/StatusChangeDialog';
 import { EmptyState } from '@/components/common/EmptyState';
 import { CardSkeleton } from '@/components/common/LoadingSkeleton';
 import { exportStudentsCsv } from '@/lib/csv';
+import { FeeLinkDialog, CentreFeeLinksDialog } from '@/components/students/FeeLinkDialog';
 import type { StudentDocument, CentreDocument, BatchDocument, StudentStatus } from '@bba/shared';
 import type { StudentFormValues } from '@/lib/schemas/studentSchema';
 
@@ -44,6 +45,8 @@ export default function StudentsPage() {
   // Filters
   const [search, setSearch] = useState('');
   const [centreFilter, setCentreFilter] = useState('');
+  const [feeLinkFor, setFeeLinkFor] = useState<StudentDocument | null>(null);
+  const [showCentreLinks, setShowCentreLinks] = useState(false);
   const [statusFilter, setStatusFilter] = useState('');
   const [levelFilter, setLevelFilter] = useState('');
 
@@ -259,7 +262,18 @@ export default function StudentsPage() {
             {hasFilters ? ' matching filters' : ' total'}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => {
+              if (!centreFilter) { toast.info('Pick a centre in the filter first, then tap Fee links.'); return; }
+              if (!centres.find((x) => x.id === centreFilter)?.centreCode) { toast.error('This centre has no centre code, so it has no fees page.'); return; }
+              setShowCentreLinks(true);
+            }}
+            className="btn-secondary"
+            title="Personal fee links for every student at the selected centre"
+          >
+            <Link2 size={16} /> Fee links
+          </button>
           <button onClick={handleExport} className="btn-secondary" title="Export visible rows to CSV">
             <Download size={16} /> Export CSV
           </button>
@@ -343,16 +357,40 @@ export default function StudentsPage() {
                 onDelete={handleDelete}
                 onChangeStatus={setStatusTarget}
               />
-              <button
-                onClick={() => setEnrolTarget(s)}
-                className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-gray-200 py-1.5 text-xs text-gray-500 hover:border-brand-primary hover:text-brand-primary"
-              >
-                <UserPlus size={12} /> Enrol in batch
-              </button>
+              <div className="flex gap-1">
+                <button
+                  onClick={() => setEnrolTarget(s)}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-dashed border-gray-200 py-1.5 text-xs text-gray-500 hover:border-brand-primary hover:text-brand-primary"
+                >
+                  <UserPlus size={12} /> Enrol in batch
+                </button>
+                <button
+                  onClick={() => setFeeLinkFor(s)}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-dashed border-gray-200 py-1.5 text-xs text-gray-500 hover:border-brand-primary hover:text-brand-primary"
+                >
+                  <Link2 size={12} /> Fee link
+                </button>
+              </div>
             </div>
           ))}
         </div>
       )}
+
+      {feeLinkFor && (
+        <FeeLinkDialog
+          studentId={feeLinkFor.id}
+          studentName={feeLinkFor.name}
+          phone={feeLinkFor.phone ?? null}
+          onClose={() => setFeeLinkFor(null)}
+        />
+      )}
+
+      {showCentreLinks && centreFilter && (() => {
+        const c = centres.find((x) => x.id === centreFilter);
+        return c?.centreCode ? (
+          <CentreFeeLinksDialog centreCode={c.centreCode} centreName={c.name} onClose={() => setShowCentreLinks(false)} />
+        ) : null;
+      })()}
 
       {statusTarget && (
         <StatusChangeDialog
