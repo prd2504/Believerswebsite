@@ -53,9 +53,16 @@ export interface FeeCreditResult {
 
 export async function runFeeCredit(opts: {
   centreCode: string; month: string; extraMonths: number; reason: string; apply: boolean;
+  /**
+   * Limit the credit to these students, by Student ID (e.g. "RUI-028") —
+   * for a one-off on top of a centre-wide credit. The key includes them, so
+   * it never collides with, or is blocked by, the centre-wide run.
+   */
+  onlyStudentIds?: string[];
 }): Promise<FeeCreditResult> {
   const { centreCode, month, extraMonths, reason, apply } = opts;
-  const key = `${centreCode}:${month}:+${extraMonths}`;
+  const only = (opts.onlyStudentIds ?? []).map((x) => x.trim().toUpperCase()).filter(Boolean).sort();
+  const key = `${centreCode}:${month}:+${extraMonths}${only.length ? `:only=${only.join(',')}` : ''}`;
 
   const centreSnap = await db.collection('centres').where('centreCode', '==', centreCode).limit(1).get();
   if (centreSnap.empty) throw new Error(`No centre with code ${centreCode}`);
@@ -66,6 +73,13 @@ export async function runFeeCredit(opts: {
     db.collection('students').where('primaryCentreId', '==', centreId).get(),
   ]);
   const nameOf = new Map(studentsSnap.docs.map((d) => [d.id, (d.data().name as string) ?? d.id]));
+  let target: Set<string> | null = null;
+  if (only.length) {
+    const byExt = new Map(studentsSnap.docs.map((d) => [String(d.data().externalStudentId ?? '').toUpperCase(), d.id]));
+    const missing = only.filter((x) => !byExt.has(x));
+    if (missing.length) throw new Error(`No student at ${centreCode} with Student ID ${missing.join(', ')}`);
+    target = new Set(only.map((x) => byExt.get(x)!));
+  }
 
   const out: FeeCreditResult = { key, applied: apply, payments: [], bookings: [], bookingsNeedingCheck: [], alreadyCredited: 0, paidTwice: [] };
   const creditedStudents = new Set<string>();
@@ -76,6 +90,7 @@ export async function runFeeCredit(opts: {
   paySnap.docs.forEach((d) => {
     const p = d.data();
     if (p.status !== 'PAID') return;
+    if (target && !target.has(p.studentId)) return;
     const pay = { month: p.month as string, coverageMonths: p.coverageMonths as number | null, coverageEndMonth: p.coverageEndMonth as string | null };
     if (!paymentCoversMonth(pay, month)) return;
     if (Array.isArray(p.creditsApplied) && p.creditsApplied.includes(key)) {
@@ -106,6 +121,7 @@ export async function runFeeCredit(opts: {
       if (!LIVE_BOOKING.has(String(b.status ?? ''))) return;
       const covers: string[] = Array.isArray(b.coversMonths) && b.coversMonths.length ? [...b.coversMonths] : [String(b.month)];
       if (!covers.includes(month)) return;
+      if (target && !(b.studentId && target.has(b.studentId))) return;
       if (Array.isArray(b.creditsApplied) && b.creditsApplied.includes(key)) return;
       const participant = (b.participantName as string) ?? d.id;
       if (!b.studentId) {
@@ -183,6 +199,7 @@ export const applyFeeCredit = onRequest(
         centreCode, month, extraMonths,
         reason: String(req.body?.reason ?? `Centre closed — ${month} fee carried forward ${extraMonths} month(s)`),
         apply: req.body?.apply === true,
+        onlyStudentIds: Array.isArray(req.body?.onlyStudentIds) ? req.body.onlyStudentIds.map(String) : undefined,
       });
       res.json({ ok: true, ...out });
     } catch (err) {
