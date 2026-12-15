@@ -119,3 +119,26 @@ describe('summariseCashHeld', () => {
     ]);
   });
 });
+
+describe('Ruia half-price December 2026', () => {
+  it('halves every plan for December only, to whole rupees', async () => {
+    const { SLOT_PLANS, slotPlanPricePaise } = await import('@bba/shared');
+    const dec = SLOT_PLANS.map((p) => slotPlanPricePaise(p, '2026-12') / 100);
+    expect(dec).toEqual(SLOT_PLANS.map((p) => Math.round(p.amountPaise / 200)));
+    expect(dec).toEqual([1500, 2000, 2250, 750, 2750]);
+    for (const p of SLOT_PLANS) expect(slotPlanPricePaise(p, '2027-01')).toBe(p.amountPaise);
+  });
+
+  it('reopens Ruia on 16 December', async () => {
+    const { centreClosureOn } = await import('@bba/shared');
+    expect(centreClosureOn('RUI', '2026-12-15')).not.toBeNull();
+    expect(centreClosureOn('RUI', '2026-12-16')).toBeNull();
+  });
+
+  it('shows the reopening notice, not the closed one, from 15 December', async () => {
+    const { activeFeeNotices } = await import('@bba/shared');
+    const ids = activeFeeNotices('RUI', '2026-12-16').map((n) => n.id);
+    expect(ids).toContain('ruia-reopens-dec-2026');
+    expect(ids).not.toContain('ruia-closed-dec-2026');
+  });
+});

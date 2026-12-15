@@ -15,6 +15,7 @@ import {
   isFeeExemptCentre,
   knownFeeAmountsPaise,
   SLOT_PLANS,
+  slotPlanPricePaise,
   RUIA_CENTRE_CODE,
   type BillingCycle,
 } from '@bba/shared';
@@ -310,7 +311,10 @@ export const submitFeePayment = onRequest(
           const fee = enrollSnap.docs[0].data().monthlyFeePaise as number | undefined;
           if (fee) monthly.push(fee);
         }
-        if (input.centreCode === RUIA_CENTRE_CODE) SLOT_PLANS.forEach((p) => monthly.push(p.amountPaise));
+        if (input.centreCode === RUIA_CENTRE_CODE) {
+          // Full prices always; the half-month price too for a part-open month.
+          SLOT_PLANS.forEach((p) => monthly.push(p.amountPaise, slotPlanPricePaise(p, input.month)));
+        }
         const known = knownFeeAmountsPaise(monthly);
         needsVerification = known.size > 0 && !known.has(totalPaise);
         if (input.payerUnsure) needsVerification = true;

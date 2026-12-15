@@ -95,12 +95,13 @@ describe('register punctuality', () => {
 });
 
 describe('centre closures', () => {
-  it('Ruia stays closed from 12 October until reopening is confirmed (through December)', async () => {
+  it('Ruia is closed from 12 October and reopens on 16 December', async () => {
     const { centreClosureOn } = await import('@bba/shared');
     expect(centreClosureOn('RUI', '2026-10-11')).toBeNull();
     expect(centreClosureOn('RUI', '2026-10-12')?.reason).toBe('Under renovation');
     expect(centreClosureOn('RUI', '2026-12-01')).not.toBeNull();
-    expect(centreClosureOn('RUI', '2026-12-31')).not.toBeNull();
+    expect(centreClosureOn('RUI', '2026-12-15')).not.toBeNull();
+    expect(centreClosureOn('RUI', '2026-12-16')).toBeNull();
     expect(centreClosureOn('DAD', '2026-10-17')).toBeNull();
   });
 });

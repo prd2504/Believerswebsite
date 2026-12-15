@@ -26,6 +26,7 @@ import {
 import { cn } from '@/lib/cn';
 import {
   formatINR, COMPANY, SLOT_PLANS, TUE_THU_SLOT, isTueThuSlot,
+  RUIA_HALF_PRICE_MONTHS, slotPlanPricePaise,
   isBookingWindowOpen, getSlotPlanDays,
   BillingCycle, QUARTERLY_LAUNCH_MONTH, CYCLE_MONTHS,
   cycleAmountPaise, cycleSavingPaise, formatCoverage, monthRank, coveredMonths,
@@ -344,7 +345,7 @@ export default function FeesPortal() {
   const monthlyAmount = useMemo(() => {
     if (isRuia && selectedPlanType) {
       const plan = SLOT_PLANS.find((p) => p.planType === selectedPlanType);
-      return plan ? Math.round(plan.amountPaise / 100) : 0;
+      return plan ? Math.round(slotPlanPricePaise(plan, month) / 100) : 0;
     }
     if (!isRuia && selectedFreqDays != null) {
       const match = availablePlans.find((p) => p.daysPerWeek === selectedFreqDays);
@@ -352,14 +353,17 @@ export default function FeesPortal() {
     }
     if (!isRuia && availablePlans.length === 0) return 0;
     return selectedStudent?.monthlyFeeRupees ?? 0;
-  }, [isRuia, selectedPlanType, selectedFreqDays, selectedStudent, availablePlans]);
+  }, [isRuia, selectedPlanType, selectedFreqDays, selectedStudent, availablePlans, month]);
 
   // ── Billing cycle ────────────────────────────────────────────────────────
   // Quarterly is hidden entirely before its launch month, so this whole
   // feature can ship and be tested without changing anything for a parent
   // paying for an earlier month. A manual amount is inherently a one-off, so
   // it stays monthly — multiplying a hand-typed figure would be a guess.
+  // A half-price Ruia month is a one-off; 3 months from it would be a guess.
+  const ruiaHalfLabel = isRuia ? RUIA_HALF_PRICE_MONTHS[month] ?? null : null;
   const quarterlyAvailable =
+    !ruiaHalfLabel &&
     monthRank(month) >= monthRank(QUARTERLY_LAUNCH_MONTH) &&
     !useManualAmount &&
     monthlyAmount > 0;
@@ -1186,6 +1190,11 @@ export default function FeesPortal() {
             {isRuia && (
               <div>
                 <label className="mb-1.5 block text-sm font-medium text-gray-300">Select Plan</label>
+                {ruiaHalfLabel && (
+                  <p className="mb-2 rounded-lg border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-xs text-sky-100">
+                    Half price for {formatMonth(month)}: the courts reopen on 16 December, so this covers {ruiaHalfLabel}.
+                  </p>
+                )}
                 <div className="space-y-2">
                   {SLOT_PLANS.map((plan) => (
                     <button key={plan.planType} onClick={() => { setSelectedPlanType(plan.planType); setUseManualAmount(false); }}
@@ -1201,9 +1210,16 @@ export default function FeesPortal() {
                         </p>
                         <p className="mt-0.5 text-xs text-gray-400">{plan.days}</p>
                       </div>
-                      <p className={cn('text-sm font-bold', selectedPlanType === plan.planType ? 'text-brand-primary' : 'text-gray-300')}>
-                        {formatINR(plan.amountPaise, { withDecimals: false })}
-                      </p>
+                      <div className="shrink-0 text-right">
+                        <p className={cn('text-sm font-bold', selectedPlanType === plan.planType ? 'text-brand-primary' : 'text-gray-300')}>
+                          {formatINR(slotPlanPricePaise(plan, month), { withDecimals: false })}
+                        </p>
+                        {ruiaHalfLabel && (
+                          <p className="mt-0.5 text-[11px] text-gray-500">
+                            <span className="line-through">{formatINR(plan.amountPaise, { withDecimals: false })}</span> &middot; {ruiaHalfLabel}
+                          </p>
+                        )}
+                      </div>
                     </button>
                   ))}
                 </div>

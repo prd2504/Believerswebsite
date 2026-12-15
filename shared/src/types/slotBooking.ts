@@ -314,6 +314,22 @@ export const SLOT_PLANS: SlotPlanConfig[] = [
   },
 ];
 
+/**
+ * Ruia months charged at half price because the courts were open for only
+ * part of the month (renovation, reopened 16 Dec 2026). Month → the dates it
+ * covers, shown next to the price.
+ */
+export const RUIA_HALF_PRICE_MONTHS: Record<string, string> = {
+  '2026-12': '16 to 31 Dec',
+};
+
+/** What a Ruia plan costs for a given fee month, in paise (whole rupees). */
+export function slotPlanPricePaise(plan: Pick<SlotPlanConfig, 'amountPaise'>, month: string): number {
+  return RUIA_HALF_PRICE_MONTHS[month]
+    ? Math.round(plan.amountPaise / 200) * 100
+    : plan.amountPaise;
+}
+
 // ── Bookings → batches ───────────────────────────────────────────────────────
 
 /**
