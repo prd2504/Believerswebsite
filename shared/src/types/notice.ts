@@ -54,7 +54,7 @@ export const FEE_NOTICES: readonly FeeNotice[] = [
     until: '2026-12-31',
     tone: 'info',
     title: 'Ruia College reopens Wednesday 16 December',
-    body: 'Paid for October? The rest of December is free, nothing to pay. Everyone else pays half the monthly fee for 16 to 31 December. Fees are back to normal from January, due by 5 January.',
+    body: 'Paid for October? The rest of December is free, nothing to pay. Everyone else, including anyone whose October fee was refunded, pays half the monthly fee for 16 to 31 December. Fees are back to normal from January, due by 5 January.',
   },
   {
     id: 'ruia-closed-nov-2026',
