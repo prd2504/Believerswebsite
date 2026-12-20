@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import {
   ChevronRight,
   ChevronLeft,
@@ -214,16 +214,31 @@ export default function FeesPortal() {
   // Lookup / autocomplete
   const [nameQuery, setNameQuery] = useState('');
   const [selectedStudent, setSelectedStudent] = useState<StudentSearchResult | null>(persisted.selectedStudent ?? null);
+  // The server filters names and returns at most 8, so the page never holds a
+  // centre's whole roster. Wait for a short pause in typing before asking.
+  const [debouncedName, setDebouncedName] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedName(nameQuery.trim()), 250);
+    return () => clearTimeout(t);
+  }, [nameQuery]);
   const studentsQuery = useQuery({
-    queryKey: ['centreStudents', selectedCentre?.centreCode],
-    queryFn: () => searchStudentsByCentre(selectedCentre!.centreCode!),
-    enabled: !!selectedCentre?.centreCode,
+    queryKey: ['centreStudents', selectedCentre?.centreCode, debouncedName.toLowerCase()],
+    queryFn: () => searchStudentsByCentre(selectedCentre!.centreCode!, debouncedName),
+    enabled: !!selectedCentre?.centreCode && debouncedName.length >= 2,
+    placeholderData: keepPreviousData,
   });
-  const filteredStudents = useMemo(() => {
-    const q = nameQuery.trim().toLowerCase();
-    if (q.length < 2) return [];
-    return (studentsQuery.data ?? []).filter((s) => s.name.toLowerCase().includes(q)).slice(0, 8);
-  }, [nameQuery, studentsQuery.data]);
+  // The centre's plan prices, for a newly registered student with no batch yet.
+  const centrePlansQuery = useQuery({
+    queryKey: ['centrePlans', selectedCentre?.centreCode],
+    queryFn: () => searchStudentsByCentre(selectedCentre!.centreCode!, ''),
+    enabled: !!selectedCentre?.centreCode,
+    staleTime: 5 * 60 * 1000,
+  });
+  const searchSettled = debouncedName === nameQuery.trim() && !studentsQuery.isFetching;
+  const filteredStudents = useMemo(
+    () => (nameQuery.trim().length < 2 ? [] : studentsQuery.data?.students ?? []),
+    [nameQuery, studentsQuery.data],
+  );
 
 
   // Inline register form
@@ -329,16 +344,8 @@ export default function FeesPortal() {
     const own = selectedStudent?.frequencyPlans ?? [];
     if (own.length > 0) return own;
     // New registration: aggregate unique plans from all centre students
-    const seen = new Map<number, number>();
-    for (const s of studentsQuery.data ?? []) {
-      for (const p of s.frequencyPlans ?? []) {
-        if (!seen.has(p.daysPerWeek)) seen.set(p.daysPerWeek, p.monthlyFeePaise);
-      }
-    }
-    return Array.from(seen.entries())
-      .map(([daysPerWeek, monthlyFeePaise]) => ({ daysPerWeek, monthlyFeePaise }))
-      .sort((a, b) => a.daysPerWeek - b.daysPerWeek);
-  }, [selectedStudent, studentsQuery.data]);
+    return centrePlansQuery.data?.centrePlans ?? [];
+  }, [selectedStudent, centrePlansQuery.data]);
 
   // ── Derived: effective amount ────────────────────────────────────────────
   /** The plan's MONTHLY rate, before any cycle multiplier. */
@@ -542,7 +549,7 @@ export default function FeesPortal() {
   // enriched record from the loaded list (fee/plan/batch) and falls back to a
   // minimal record when it isn't in the cached list.
   function selectStudentById(studentId: string, name: string, maskedPhone: string) {
-    const full = (studentsQuery.data ?? []).find((s) => s.studentId === studentId);
+    const full = (studentsQuery.data?.students ?? []).find((s) => s.studentId === studentId);
     handleStudentSelect(full ?? {
       studentId, name, maskedPhone,
       externalStudentId: null, batchName: '', monthlyFeeRupees: 0, daysPerWeek: 0, frequencyPlans: [],
@@ -814,8 +821,11 @@ export default function FeesPortal() {
   const screenshotPicker = (
     <div>
       <label className="mb-1.5 block text-sm font-medium text-gray-300">
-        <Upload size={14} className="mr-1 inline" /> Payment Screenshot (optional)
+        <Upload size={14} className="mr-1 inline" /> Payment Screenshot
       </label>
+      <p className="mb-2 text-xs text-gray-500">
+        Add the screenshot from your payment app to get your receipt straight away. Without it, our team checks the payment first.
+      </p>
       <label className={cn(
         'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed py-5 transition',
         screenshotPreview ? 'border-green-500/50 bg-green-900/10' : 'border-gray-600 bg-gray-800/30 hover:border-gray-500',
@@ -981,9 +991,9 @@ export default function FeesPortal() {
                     className="w-full rounded-xl border border-gray-700 bg-gray-800 py-3 pl-10 pr-4 text-white placeholder-gray-500 focus:border-brand-primary focus:outline-none" />
                 </div>
 
-                {studentsQuery.isLoading && (
+                {nameQuery.trim().length >= 2 && !searchSettled && (
                   <div className="flex items-center gap-2 text-sm text-gray-400">
-                    <Loader2 size={16} className="animate-spin" /> Loading students…
+                    <Loader2 size={16} className="animate-spin" /> Searching…
                   </div>
                 )}
                 {studentsQuery.isError && (
@@ -992,7 +1002,7 @@ export default function FeesPortal() {
                   </div>
                 )}
 
-                {!studentsQuery.isLoading && nameQuery.trim().length >= 2 && (
+                {searchSettled && !studentsQuery.isError && nameQuery.trim().length >= 2 && (
                   <div className="space-y-2">
                     {filteredStudents.map((s) => (
                       <button key={s.studentId} onClick={() => handleStudentSelect(s)}
@@ -1734,9 +1744,13 @@ export default function FeesPortal() {
               {result.pendingVerification ? 'Payment Received — Being Verified' : 'Payment Recorded!'}
             </h2>
             <p className="text-sm text-gray-400">
-              {result.pendingVerification
-                ? `The amount doesn't match a standard fee for ${formatMonth(month)}, so our team will verify it first. You'll get your invoice by email once it's confirmed.`
-                : `Your fee payment for ${formatMonth(month)} has been submitted successfully.`}
+              {!result.pendingVerification
+                ? `Your fee payment for ${formatMonth(month)} has been submitted successfully.`
+                : result.pendingReason === 'NO_PROOF'
+                  ? `We've recorded your payment for ${formatMonth(month)}. As no screenshot came with it, our team will check it first. You'll get your invoice by email once it's confirmed.`
+                  : result.pendingReason === 'PAYER_UNSURE'
+                    ? `We've recorded your payment for ${formatMonth(month)}. Our team will check the bank statement first. You'll get your invoice by email once it's confirmed.`
+                    : `The amount doesn't match a standard fee for ${formatMonth(month)}, so our team will verify it first. You'll get your invoice by email once it's confirmed.`}
             </p>
             <div className="rounded-xl border border-gray-700 bg-gray-800/50 p-4 text-left text-sm">
               <div className="space-y-2">

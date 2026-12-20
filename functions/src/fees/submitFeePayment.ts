@@ -17,7 +17,11 @@ import {
   SLOT_PLANS,
   slotPlanPricePaise,
   RUIA_CENTRE_CODE,
+  feeHoldNote,
+  isFeeScreenshotUrl,
+  publicPaymentVerdict,
   type BillingCycle,
+  type FeeHoldReason,
 } from '@bba/shared';
 
 function normalize(s: string): string {
@@ -295,12 +299,17 @@ export const submitFeePayment = onRequest(
         gstPaise = 0;
       }
 
-      // --- Amount check (public page only) ---
-      // A payment whose amount matches no plan price is recorded but held as
-      // PENDING for an admin to verify: no receipt, no gate pass, not counted
-      // as paid until someone taps Mark Paid. A centre with no prices set up
-      // can't be checked, so it is accepted as before.
+      // --- Paid or held? (public page only) ---
+      // The public page is unauthenticated, so the caller's word alone must
+      // never make a payment PAID: PAID sends the receipt and, at Dadar, the
+      // gate pass. A payment goes straight to PAID only when
+      //   1. the amount matches a plan price (a centre with no prices set up
+      //      can't be checked, so it passes this test), and
+      //   2. it carries a payment screenshot uploaded through the fees page.
+      // Anything else is recorded as PENDING with needsVerification for an
+      // admin to Mark Paid. The Sheets path (API key) is trusted as before.
       let needsVerification = false;
+      let holdReason: FeeHoldReason | null = null;
       if (!isSheets) {
         const batchPlans = await db.collection('batches')
           .where('centreId', '==', centreId).where('status', '==', 'ACTIVE').get();
@@ -316,11 +325,24 @@ export const submitFeePayment = onRequest(
           SLOT_PLANS.forEach((p) => monthly.push(p.amountPaise, slotPlanPricePaise(p, input.month)));
         }
         const known = knownFeeAmountsPaise(monthly);
-        needsVerification = known.size > 0 && !known.has(totalPaise);
-        if (input.payerUnsure) needsVerification = true;
+        // A screenshot counts once: a URL already filed on another payment
+        // (copied from an earlier receipt, say) is not proof of this one.
+        let hasProof = isFeeScreenshotUrl(input.screenshotUrl, centreId, config.feeScreenshotBuckets);
+        if (hasProof) {
+          const reused = await db.collection('payments')
+            .where('screenshotUrl', '==', input.screenshotUrl).limit(1).get();
+          if (!reused.empty) hasProof = false;
+        }
+        const verdict = publicPaymentVerdict({
+          payerUnsure: !!input.payerUnsure,
+          amountMatchesPlan: known.size === 0 || known.has(totalPaise),
+          hasProof,
+        });
+        holdReason = verdict.holdReason;
+        needsVerification = verdict.status === 'PENDING';
         if (needsVerification) {
-          logger.warn('[submitFeePayment] amount matches no plan — held for verification', {
-            studentId: student.id, centreCode: input.centreCode, amountPaise: totalPaise,
+          logger.warn('[submitFeePayment] held for verification', {
+            studentId: student.id, centreCode: input.centreCode, amountPaise: totalPaise, holdReason,
           });
         }
       }
@@ -352,11 +374,10 @@ export const submitFeePayment = onRequest(
         method: input.method,
         dueDate: null,
         paidAt: needsVerification ? null : now,
-        ...(needsVerification ? {
+        ...(needsVerification && holdReason ? {
           needsVerification: true,
-          verificationReason: input.payerUnsure
-            ? 'Parent says the money was debited but their UPI app showed failed or pending. Check the bank statement, then Mark Paid.'
-            : `Amount ₹${input.amountRupees} does not match any plan price — check the payment, then Mark Paid.`,
+          verificationHoldReason: holdReason,
+          verificationReason: feeHoldNote(holdReason, input.amountRupees),
         } : {}),
         razorpayOrderId: null,
         razorpayPaymentId: null,
@@ -417,6 +438,7 @@ export const submitFeePayment = onRequest(
         externalStudentId,
         studentName: student.name,
         pendingVerification: needsVerification,
+        pendingReason: holdReason,
         feeLinkToken,
       });
     } catch (err) {

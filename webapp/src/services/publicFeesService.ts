@@ -23,15 +23,6 @@ async function parseJsonResponse(res: Response, fallbackMsg: string): Promise<an
   return data;
 }
 
-export interface StudentLookupResult {
-  studentId: string;
-  name: string;
-  externalStudentId: string | null;
-  batchName: string;
-  monthlyFeeRupees: number;
-  daysPerWeek: number;
-}
-
 export interface FeeSubmissionResult {
   paymentId: string;
   externalInvoiceNo: string;
@@ -39,6 +30,8 @@ export interface FeeSubmissionResult {
   studentName: string;
   /** The amount matched no plan price, so the payment awaits admin verification. */
   pendingVerification?: boolean;
+  /** Why it was held: the parent was unsure, the amount matched no plan, or no screenshot came with it. */
+  pendingReason?: 'PAYER_UNSURE' | 'AMOUNT_MISMATCH' | 'NO_PROOF' | null;
   /** Opens this student's own payment screen next time — kept on the phone. */
   feeLinkToken?: string | null;
 }
@@ -90,13 +83,24 @@ export async function fetchActiveCentres(): Promise<CentreOption[]> {
   return data.centres;
 }
 
-/** All ACTIVE / ON_HOLD students at a centre, for client-side name autocomplete. */
-export async function searchStudentsByCentre(centreCode: string): Promise<StudentSearchResult[]> {
+export interface StudentSearchResponse {
+  /** Up to 8 ACTIVE / ON_HOLD students whose name contains the query (none for a query under 2 characters). */
+  students: StudentSearchResult[];
+  /** The centre's plan prices, one per days/week — offered to a newly registered student. */
+  centrePlans: Array<{ daysPerWeek: number; monthlyFeePaise: number }>;
+}
+
+/**
+ * Name search at a centre. The server filters and caps the results, so the
+ * page never holds the whole roster. Pass an empty query to get only the
+ * centre's plan prices.
+ */
+export async function searchStudentsByCentre(centreCode: string, query = ''): Promise<StudentSearchResponse> {
   const res = await fetch(
-    `${FUNCTIONS_BASE}/searchStudents?centreCode=${encodeURIComponent(centreCode)}`,
+    `${FUNCTIONS_BASE}/searchStudents?centreCode=${encodeURIComponent(centreCode)}&q=${encodeURIComponent(query.trim())}`,
   );
   const data = await parseJsonResponse(res, 'Failed to load students');
-  return data.students;
+  return { students: data.students ?? [], centrePlans: data.centrePlans ?? [] };
 }
 
 /**
@@ -126,20 +130,6 @@ export async function registerStudent(input: {
   }
   if (!res.ok) throw new Error(data?.error || `Registration failed (HTTP ${res.status})`);
   return { kind: 'student', student: data };
-}
-
-export async function lookupStudentByPhone(
-  centreCode: string,
-  phone: string,
-): Promise<StudentLookupResult[]> {
-  const res = await fetch(`${FUNCTIONS_BASE}/lookupStudent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ centreCode, phone }),
-  });
-
-  const data = await parseJsonResponse(res, 'Lookup failed');
-  return data.students;
 }
 
 export async function submitFeePayment(input: {

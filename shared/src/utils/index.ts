@@ -9,3 +9,4 @@ export * from './date.js';
 export * from './numberToWords.js';
 export * from './csv.js';
 export * from './feePay.js';
+export * from './feeSafety.js';

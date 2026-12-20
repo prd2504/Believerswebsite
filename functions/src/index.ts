@@ -26,7 +26,6 @@ export { onPayrollPaid } from './payroll/onPayrollPaid.js';
 
 // --- Fee submission (Sheets + public /fees page) -----------------------------------------
 export { submitFeePayment } from './fees/submitFeePayment.js';
-export { lookupStudent } from './fees/lookupStudent.js';
 
 // --- Public /fees page support (centres, name search, self-registration) -----------------
 export { listCentres } from './fees/listCentres.js';
