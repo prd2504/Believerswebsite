@@ -325,10 +325,18 @@ export const submitFeePayment = onRequest(
           SLOT_PLANS.forEach((p) => monthly.push(p.amountPaise, slotPlanPricePaise(p, input.month)));
         }
         const known = knownFeeAmountsPaise(monthly);
+        // A screenshot counts once: a URL already filed on another payment
+        // (copied from an earlier receipt, say) is not proof of this one.
+        let hasProof = isFeeScreenshotUrl(input.screenshotUrl, centreId, config.feeScreenshotBuckets);
+        if (hasProof) {
+          const reused = await db.collection('payments')
+            .where('screenshotUrl', '==', input.screenshotUrl).limit(1).get();
+          if (!reused.empty) hasProof = false;
+        }
         const verdict = publicPaymentVerdict({
           payerUnsure: !!input.payerUnsure,
           amountMatchesPlan: known.size === 0 || known.has(totalPaise),
-          hasProof: isFeeScreenshotUrl(input.screenshotUrl, centreId, config.feeScreenshotBuckets),
+          hasProof,
         });
         holdReason = verdict.holdReason;
         needsVerification = verdict.status === 'PENDING';

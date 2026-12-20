@@ -62,23 +62,29 @@ export const searchStudents = onRequest(
 
       const centreId = centreSnap.docs[0].id;
 
+      const isNameSearch = (parsed.data.q ?? '').trim().length >= 2;
+
       // The centre's plan prices, one per days/week (lowest wins on a clash).
-      const batchSnap = await db.collection('batches')
-        .where('centreId', '==', centreId).where('status', '==', 'ACTIVE').get();
-      const plans = new Map<number, number>();
-      batchSnap.docs.forEach((b) => ((b.data().frequencyPlans as any[]) ?? []).forEach((p) => {
-        const days = Number(p?.daysPerWeek);
-        const fee = Number(p?.monthlyFeePaise);
-        if (!(days > 0) || !(fee > 0)) return;
-        const prev = plans.get(days);
-        if (prev === undefined || fee < prev) plans.set(days, fee);
-      }));
-      const centrePlans = Array.from(plans.entries())
-        .map(([daysPerWeek, monthlyFeePaise]) => ({ daysPerWeek, monthlyFeePaise }))
-        .sort((a, b) => a.daysPerWeek - b.daysPerWeek);
+      // Only for the plans call (no name), so a name search costs no extra read.
+      let centrePlans: Array<{ daysPerWeek: number; monthlyFeePaise: number }> = [];
+      if (!isNameSearch) {
+        const batchSnap = await db.collection('batches')
+          .where('centreId', '==', centreId).where('status', '==', 'ACTIVE').get();
+        const plans = new Map<number, number>();
+        batchSnap.docs.forEach((b) => ((b.data().frequencyPlans as any[]) ?? []).forEach((p) => {
+          const days = Number(p?.daysPerWeek);
+          const fee = Number(p?.monthlyFeePaise);
+          if (!(days > 0) || !(fee > 0)) return;
+          const prev = plans.get(days);
+          if (prev === undefined || fee < prev) plans.set(days, fee);
+        }));
+        centrePlans = Array.from(plans.entries())
+          .map(([daysPerWeek, monthlyFeePaise]) => ({ daysPerWeek, monthlyFeePaise }))
+          .sort((a, b) => a.daysPerWeek - b.daysPerWeek);
+      }
 
       let results: Awaited<ReturnType<typeof enrichStudentForFees>>[] = [];
-      if ((parsed.data.q ?? '').trim().length >= 2) {
+      if (isNameSearch) {
         const studentsSnap = await db
           .collection('students')
           .where('primaryCentreId', '==', centreId)
