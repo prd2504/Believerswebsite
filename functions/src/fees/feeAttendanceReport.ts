@@ -21,6 +21,8 @@ import { db } from '../admin.js';
 import { config } from '../config.js';
 import { sendMail } from './mailer.js';
 import {
+  paymentAwaitingVerification,
+  paymentCountsAsPaid,
   paymentCoversMonth,
   paymentCoverage,
   monthRank,
@@ -119,6 +121,8 @@ export async function buildReports(yearMonth: string): Promise<BuiltReport[]> {
   // made in September correctly marks October and November as paid.
   const attendedIds = Array.from(attendance.keys());
   const coverage = new Map<string, { end: string; cycle: string } | null>();
+  // Students whose only payment for the month is still waiting for an admin.
+  const awaiting = new Set<string>();
 
   // Firestore 'in' caps at 30 values, so query in chunks.
   for (let i = 0; i < attendedIds.length; i += 30) {
@@ -126,11 +130,17 @@ export async function buildReports(yearMonth: string): Promise<BuiltReport[]> {
     const paySnap = await db.collection('payments').where('studentId', 'in', chunk).get();
     paySnap.docs.forEach((d) => {
       const p = d.data();
-      if (p.status === 'REFUNDED' || p.status === 'WAIVED') return;
       if (!paymentCoversMonth(
         { month: p.month, coverageMonths: p.coverageMonths, coverageEndMonth: p.coverageEndMonth },
         yearMonth,
       )) return;
+      // Only a confirmed PAID payment counts. PENDING (held for verification)
+      // and OVERDUE used to count as paid here, which hid students who hadn't
+      // actually paid from the unpaid list; REFUNDED / WAIVED never counted.
+      if (!paymentCountsAsPaid(p.status)) {
+        if (paymentAwaitingVerification(p.status)) awaiting.add(p.studentId);
+        return;
+      }
       const cov = paymentCoverage({
         month: p.month, coverageMonths: p.coverageMonths, coverageEndMonth: p.coverageEndMonth,
       });
@@ -164,6 +174,7 @@ export async function buildReports(yearMonth: string): Promise<BuiltReport[]> {
         batchName: (batch?.name as string) ?? '—',
         sessionsAttended: sessions,
         isPaid: feeExempt || !!cov,
+        awaitingVerification: !feeExempt && !cov && awaiting.has(studentId),
         coveredThrough: cov?.end ?? (feeExempt ? yearMonth : null),
         billingCycle: cov?.cycle ?? (feeExempt ? 'PAID_TO_VENUE' : null),
         expectedFeePaise: (enrol?.monthlyFeePaise as number) ?? 0,
@@ -213,7 +224,8 @@ function buildEmailHtml(reports: BuiltReport[], yearMonth: string): string {
       }
       const rowsHtml = unpaid.map((x) => `<tr>
         <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:13px;color:#0D1B2A">${x.studentName}
-          ${x.externalStudentId ? `<span style="color:#94a3b8;font-size:11px"> · ${x.externalStudentId}</span>` : ''}</td>
+          ${x.externalStudentId ? `<span style="color:#94a3b8;font-size:11px"> · ${x.externalStudentId}</span>` : ''}
+          ${x.awaitingVerification ? `<span style="color:#b45309;font-size:11px"> · payment waiting to be verified</span>` : ''}</td>
         <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:13px;color:#334155">${x.batchName}</td>
         <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:13px;text-align:center;color:#dc2626;font-weight:600">${x.sessionsAttended}</td>
         <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:13px;text-align:right;color:#334155">${x.expectedFeePaise ? fmtINR(x.expectedFeePaise) : '—'}</td>

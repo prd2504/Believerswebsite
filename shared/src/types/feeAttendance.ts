@@ -36,6 +36,11 @@ export interface FeeAttendanceRow {
    * someone on quarterly. Null when they have no covering payment at all.
    */
   coveredThrough: YearMonth | null;
+  /**
+   * Unpaid, but a payment for the month is recorded and waiting for an admin
+   * to verify it (PENDING). Shown so a manager checks it before chasing.
+   */
+  awaitingVerification?: boolean;
   /** MONTHLY / QUARTERLY of the covering payment. Null when unpaid. */
   billingCycle: string | null;
 

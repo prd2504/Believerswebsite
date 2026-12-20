@@ -32,15 +32,11 @@ export const submitFeePaymentSchema = z.object({
 
 export type SubmitFeePaymentInput = z.infer<typeof submitFeePaymentSchema>;
 
-export const lookupStudentSchema = z.object({
-  centreCode: z.string().min(2).max(5).transform((s) => s.trim().toUpperCase()),
-  phone: z.string().min(10).max(15),
-});
-
-export type LookupStudentInput = z.infer<typeof lookupStudentSchema>;
-
 export const searchStudentsSchema = z.object({
   centreCode: z.string().min(2).max(5).transform((s) => s.trim().toUpperCase()),
+  // The name typed so far. Under 2 characters (or absent) returns no
+  // students, only the centre's plan prices.
+  q: z.string().max(60).optional(),
 });
 
 export type SearchStudentsInput = z.infer<typeof searchStudentsSchema>;

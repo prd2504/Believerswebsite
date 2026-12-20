@@ -50,8 +50,28 @@ export const config = {
     businessAccountId: readEnv('WHATSAPP_BUSINESS_ACCOUNT_ID'),
   },
 
+  /**
+   * Storage buckets a fees-page payment screenshot may live in. The project's
+   * default bucket (from FIREBASE_CONFIG, set by Cloud Functions) plus both
+   * default bucket names for bba-sports-prod, and anything extra listed in
+   * FEE_SCREENSHOT_BUCKETS (comma-separated).
+   */
+  feeScreenshotBuckets: feeScreenshotBuckets(),
+
   logLevel: readEnv('LOG_LEVEL', 'info') ?? 'info',
 } as const;
+
+function feeScreenshotBuckets(): string[] {
+  const out = new Set<string>(['bba-sports-prod.firebasestorage.app', 'bba-sports-prod.appspot.com']);
+  try {
+    const fb = JSON.parse(process.env.FIREBASE_CONFIG ?? '{}') as { storageBucket?: string };
+    if (fb.storageBucket) out.add(fb.storageBucket);
+  } catch { /* not running under Cloud Functions */ }
+  for (const b of (readEnv('FEE_SCREENSHOT_BUCKETS') ?? '').split(',')) {
+    if (b.trim()) out.add(b.trim());
+  }
+  return Array.from(out);
+}
 
 /**
  * Throws if a required secret is missing. Use inside a handler that depends on the
