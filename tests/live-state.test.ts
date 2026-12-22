@@ -22,9 +22,10 @@ describe('coach live state', () => {
     expect(state('07:15', { firstTakenAt: '2026-12-23T01:40:00.000Z' }).phase).toBe('LIVE');
   });
 
-  it('is due for an hour after the end, then overdue', () => {
-    expect(state('09:20')).toMatchObject({ phase: 'DUE', minutesLeft: 40 });
-    expect(state('10:01').phase).toBe('OVERDUE');
+  it('is due until 9 pm after the batch ends, then overdue', () => {
+    expect(state('09:20')).toMatchObject({ phase: 'DUE', minutesLeft: 700 });
+    expect(state('20:59').phase).toBe('DUE');
+    expect(state('21:01').phase).toBe('OVERDUE');
   });
 
   it('is done once saved after the session, and respects not held, closed and off days', () => {

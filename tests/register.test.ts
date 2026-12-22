@@ -69,19 +69,27 @@ describe('register punctuality', () => {
   const date = '2026-10-06';
   const at = (hhmm: string) => new Date(istWallClockMs(date, hhmm)).toISOString();
 
-  it('taken during or within an hour of the session is on time', () => {
+  it('saved any time up to 9 pm that day is on time', () => {
     expect(registerStatus({ sessionDate: date, endTime: end, takenAt: at('18:15'), cancelled: false, nowMs: 0 }).status).toBe('ON_TIME');
-    expect(registerStatus({ sessionDate: date, endTime: end, takenAt: at('20:00'), cancelled: false, nowMs: 0 }).status).toBe('ON_TIME');
+    expect(registerStatus({ sessionDate: date, endTime: end, takenAt: at('21:00'), cancelled: false, nowMs: 0 }).status).toBe('ON_TIME');
+    // A morning batch has the whole day.
+    expect(registerStatus({ sessionDate: date, endTime: '09:00', takenAt: at('20:30'), cancelled: false, nowMs: 0 }).status).toBe('ON_TIME');
   });
 
-  it('taken more than an hour after the end is late, with the delay recorded', () => {
+  it('saved after 9 pm is late, with the delay recorded', () => {
     const r = registerStatus({ sessionDate: date, endTime: end, takenAt: at('21:30'), cancelled: false, nowMs: 0 });
     expect(r).toEqual({ status: 'LATE', minutesAfterEnd: 150 });
   });
 
-  it('not taken is pending inside the window and missing after it', () => {
-    expect(registerStatus({ sessionDate: date, endTime: end, takenAt: null, cancelled: false, nowMs: istWallClockMs(date, '19:45') }).status).toBe('PENDING');
-    expect(registerStatus({ sessionDate: date, endTime: end, takenAt: null, cancelled: false, nowMs: istWallClockMs(date, '20:05') }).status).toBe('MISSING');
+  it('not taken is pending until 9 pm and missing after it', () => {
+    expect(registerStatus({ sessionDate: date, endTime: end, takenAt: null, cancelled: false, nowMs: istWallClockMs(date, '20:55') }).status).toBe('PENDING');
+    expect(registerStatus({ sessionDate: date, endTime: end, takenAt: null, cancelled: false, nowMs: istWallClockMs(date, '21:05') }).status).toBe('MISSING');
+  });
+
+  it('a batch ending at or after 9 pm gets an hour after it ends', async () => {
+    const { registerDeadlineMs } = await import('@bba/shared');
+    expect(registerDeadlineMs(date, '21:30')).toBe(istWallClockMs(date, '22:30'));
+    expect(registerDeadlineMs(date, '07:00')).toBe(istWallClockMs(date, '21:00'));
   });
 
   it('a session marked not held is never missing', () => {

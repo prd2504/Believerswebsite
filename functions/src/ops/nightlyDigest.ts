@@ -382,7 +382,7 @@ export function buildNightlyHtml(
     <table style="width:100%;border-collapse:collapse">
       <tr><th style="${TD};text-align:left">Coach</th><th style="${TD};text-align:right">On time</th><th style="${TD};text-align:right">Taken</th><th style="${TD};text-align:right">Late</th><th style="${TD};text-align:right">Missing</th></tr>
       ${coachRows}</table>
-    <p style="font-size:12px;color:#94a3b8">On time = saved within an hour of the session ending. Sessions marked "Not held" are excluded.</p>` : ''}
+    <p style="font-size:12px;color:#94a3b8">On time = saved by 9 pm the same day. Sessions marked "Not held" are excluded.</p>` : ''}
     <p style="font-size:12px;color:#94a3b8;border-top:1px solid #e2e8f0;padding-top:12px;margin-top:20px">
       Expected = paid for ${formatMonthLabel(month)}, last month's payers until the ${FEE_GRACE_DAY}th, and new joiners for ${NEW_JOINER_GRACE_DAYS} days.
       <a href="${APP_URL}/admin/attendance" style="color:#E8593C">Open today's board</a>

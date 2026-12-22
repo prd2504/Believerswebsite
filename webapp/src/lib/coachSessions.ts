@@ -7,7 +7,7 @@
  * held, and the coach is among those who saved it.
  */
 
-import { batchEndTime, centreClosureOn, creditedCoachUid, istWallClockMs, REGISTER_ON_TIME_MINUTES } from '@bba/shared';
+import { batchEndTime, centreClosureOn, creditedCoachUid, istWallClockMs, registerDeadlineMs } from '@bba/shared';
 
 export interface CoachBatchLite {
   id: string;
@@ -76,13 +76,12 @@ export function summariseCoachMonth(input: {
       const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
       const closed = !!centreClosureOn(centreCodes.get(b.centreId), date);
       const scheduled = b.offeredDays.includes(weekday) && !closed;
-      const endMs = istWallClockMs(date, end);
 
       if (s?.cancelled) out.notHeld++;
       if (taken(s) && creditedCoachUid(s!, b.coachIds ?? []) === uid) {
         n++;
         const at = Date.parse((s!.firstTakenAt ?? s!.endedAt)!);
-        if ((at - endMs) / 60_000 <= REGISTER_ON_TIME_MINUTES) out.onTime++;
+        if (at <= registerDeadlineMs(date, end)) out.onTime++;
       }
       if (date === today) {
         if (closed && !s) out.today.push({ batch: b, status: 'CLOSED', detail: centreClosureOn(centreCodes.get(b.centreId), date)!.reason });
@@ -129,8 +128,8 @@ export interface LiveState {
 
 /**
  * Where a batch stands for the coach right now. The deadline is the same
- * on-time rule payroll and the nightly email use (REGISTER_ON_TIME_MINUTES
- * after the batch ends), so the countdown never disagrees with the report.
+ * on-time rule payroll and the nightly email use (9 pm that day, see
+ * registerDeadlineMs), so the countdown never disagrees with the report.
  * A register saved during the session keeps it LIVE: players still arrive.
  */
 export function liveState(input: {
@@ -144,7 +143,7 @@ export function liveState(input: {
   const { batch, date, nowMs, session } = input;
   const startMs = istWallClockMs(date, batch.startTime || '00:00');
   const endMs = istWallClockMs(date, batchEndTime(batch));
-  const deadlineMs = endMs + REGISTER_ON_TIME_MINUTES * 60_000;
+  const deadlineMs = registerDeadlineMs(date, batchEndTime(batch));
   const savedAt = session && !session.cancelled ? (session.firstTakenAt ?? session.endedAt ?? null) : null;
   const base = { startMs, endMs, deadlineMs, currentHour: null as string | null, minutesLeft: null as number | null, savedAt };
   const mins = (ms: number) => Math.max(0, Math.ceil((ms - nowMs) / 60_000));

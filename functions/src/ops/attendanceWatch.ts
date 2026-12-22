@@ -18,7 +18,8 @@ import {
   istNow,
   istWallClockMs,
   REGISTER_REMINDER_AFTER_MINUTES,
-  REGISTER_ESCALATE_AFTER_MINUTES,
+  registerDeadlineMs,
+  registerDeadlineLabel,
 } from '@bba/shared';
 import {
   loadDay, managersFor, fmtTime12, esc, APP_URL,
@@ -60,12 +61,14 @@ export async function runAttendanceWatch(nowMs: number): Promise<{ reminded: num
   // Most half-hour runs fall outside every window and stop here (~25 reads).
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
   const batchesSnap = await db.collection('batches').where('status', '==', 'ACTIVE').get();
-  const windowMs = (REGISTER_ESCALATE_AFTER_MINUTES + 60) * 60_000;
+  // From the reminder point until an hour past the 9 pm deadline (when the
+  // manager is told), for any batch running today.
   const anyDue = batchesSnap.docs.some((d) => {
     const b = d.data();
     if (!Array.isArray(b.offeredDays) || !b.offeredDays.includes(weekday)) return false;
-    const sinceEnd = nowMs - istWallClockMs(date, batchEndTime(b));
-    return sinceEnd >= REGISTER_REMINDER_AFTER_MINUTES * 60_000 && sinceEnd <= windowMs;
+    const end = batchEndTime(b);
+    const sinceEnd = nowMs - istWallClockMs(date, end);
+    return sinceEnd >= REGISTER_REMINDER_AFTER_MINUTES * 60_000 && nowMs <= registerDeadlineMs(date, end) + 60 * 60_000;
   });
   if (!anyDue) return { reminded: 0, escalated: 0 };
 
@@ -82,14 +85,14 @@ export async function runAttendanceWatch(nowMs: number): Promise<{ reminded: num
   };
 
   for (const s of overdue) {
-    const minsLate = (nowMs - istWallClockMs(date, s.endTime)) / 60_000;
+    const pastDeadline = nowMs > registerDeadlineMs(date, s.endTime);
     const coachEmails = s.coachIds.map((id) => ctx.people.get(id)?.email).filter((e): e is string => !!e);
 
     if (coachEmails.length > 0 && await claim(date, s.batchId, 'coachRemindedAt')) {
       coachEmails.forEach((e) => addTo(toCoach, e, s));
     }
     // No coach to remind means nobody will act — go straight to the manager.
-    if ((minsLate >= REGISTER_ESCALATE_AFTER_MINUTES || coachEmails.length === 0) &&
+    if ((pastDeadline || coachEmails.length === 0) &&
         await claim(date, s.batchId, 'escalatedAt')) {
       managersFor(ctx, s.centreId).forEach((m) => addTo(toManager, m.email!, s));
     }
@@ -100,7 +103,7 @@ export async function runAttendanceWatch(nowMs: number): Promise<{ reminded: num
       to: email,
       subject: `Attendance not marked yet — ${list.map((s) => s.batchName).join(', ')}`,
       html: wrap('Please mark today\'s attendance', `
-        <p>The register for ${list.length === 1 ? 'this session has' : 'these sessions have'} not been saved yet:</p>
+        <p>The register for ${list.length === 1 ? 'this session has' : 'these sessions have'} not been saved yet. It is due by <strong>${registerDeadlineLabel(date, list[0].endTime)}</strong> today.</p>
         <ul style="padding-left:18px">${listHtml(ctx, list)}</ul>
         <p><a href="${APP_URL}/coach/attendance" style="display:inline-block;background:#E8593C;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:600">Mark attendance</a></p>
         <p style="color:#6b7280;font-size:12px">If the session did not happen (rain, holiday, court issue), tap “Not held” on the register so it isn't counted as missing.</p>`),
@@ -117,7 +120,7 @@ export async function runAttendanceWatch(nowMs: number): Promise<{ reminded: num
       to: email,
       subject: `⚠ ${list.length} register${list.length === 1 ? '' : 's'} still missing — ${date}`,
       html: wrap('Registers still missing', `
-        <p>These sessions ended over ${REGISTER_ESCALATE_AFTER_MINUTES / 60} hours ago and no attendance has been saved. The coach has already been reminded.</p>
+        <p>These registers were due by ${esc(registerDeadlineLabel(date, '00:00'))} and still have not been saved. The coach has already been reminded.</p>
         <table style="width:100%;border-collapse:collapse;font-size:13px">${rows}</table>
         <p style="margin-top:14px"><a href="${APP_URL}/admin/attendance">Open today's board</a></p>`),
     }).catch((err) => logger.error('[attendanceWatch] manager email failed', { email, err }));

@@ -91,10 +91,14 @@ export function feeStandingFromPayments(
 
 /** Nudge the coach this long after a session ends with no register. */
 export const REGISTER_REMINDER_AFTER_MINUTES = 30;
-/** A register taken within this long of the session ending counts as on time. */
-export const REGISTER_ON_TIME_MINUTES = 60;
-/** Tell the centre manager if a register is still missing this long after the end. */
-export const REGISTER_ESCALATE_AFTER_MINUTES = 120;
+/**
+ * Every register is due by 9 pm IST on the day of the session — one fixed
+ * time coaches can remember, whatever time their batch ran. Saved by then is
+ * on time; still missing after it, the centre manager is told.
+ */
+export const REGISTER_DEADLINE_TIME = '21:00';
+/** A batch that ends at or after the daily deadline gets this long instead. */
+export const REGISTER_LATE_BATCH_GRACE_MINUTES = 60;
 
 export const RegisterStatus = {
   ON_TIME: 'ON_TIME',
@@ -121,6 +125,19 @@ export function batchEndTime(batch: {
   return ends.sort().pop() ?? '23:59';
 }
 
+/** When a session's register is due (epoch ms): 9 pm that day, or an hour after a late batch ends. */
+export function registerDeadlineMs(date: IsoDate, endTime: string): number {
+  const fixed = istWallClockMs(date, REGISTER_DEADLINE_TIME);
+  const end = istWallClockMs(date, endTime);
+  return end >= fixed ? end + REGISTER_LATE_BATCH_GRACE_MINUTES * 60_000 : fixed;
+}
+
+/** "9 pm" style label for the deadline of a session. */
+export function registerDeadlineLabel(date: IsoDate, endTime: string): string {
+  return new Date(registerDeadlineMs(date, endTime))
+    .toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+}
+
 export function registerStatus(input: {
   sessionDate: IsoDate;
   endTime: string;
@@ -131,12 +148,15 @@ export function registerStatus(input: {
 }): { status: RegisterStatus; minutesAfterEnd: number | null } {
   if (input.cancelled) return { status: 'NOT_HELD', minutesAfterEnd: null };
   const endMs = istWallClockMs(input.sessionDate, input.endTime);
+  const deadline = registerDeadlineMs(input.sessionDate, input.endTime);
   if (input.takenAt) {
-    const mins = Math.round((Date.parse(input.takenAt) - endMs) / 60_000);
-    return { status: mins <= REGISTER_ON_TIME_MINUTES ? 'ON_TIME' : 'LATE', minutesAfterEnd: mins };
+    const at = Date.parse(input.takenAt);
+    return { status: at <= deadline ? 'ON_TIME' : 'LATE', minutesAfterEnd: Math.round((at - endMs) / 60_000) };
   }
-  const mins = Math.round((input.nowMs - endMs) / 60_000);
-  return { status: mins <= REGISTER_ON_TIME_MINUTES ? 'PENDING' : 'MISSING', minutesAfterEnd: mins };
+  return {
+    status: input.nowMs <= deadline ? 'PENDING' : 'MISSING',
+    minutesAfterEnd: Math.round((input.nowMs - endMs) / 60_000),
+  };
 }
 
 /** Reasons a coach can give for a session that did not happen. */

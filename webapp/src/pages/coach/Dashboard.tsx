@@ -137,7 +137,7 @@ export default function CoachDashboard() {
                       {live.phase === 'SOON' && `Starts in ${formatMinutes(live.minutesLeft ?? 0)}`}
                       {live.phase === 'LIVE' && `${live.currentHour ? `${hourSlotLabel(live.currentHour)} on now · ` : ''}ends in ${formatMinutes(live.minutesLeft ?? 0)}`}
                       {live.phase === 'DUE' && `Submit by ${new Date(live.deadlineMs).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })} · ${formatMinutes(live.minutesLeft ?? 0)} left`}
-                      {live.phase === 'OVERDUE' && 'Was due within an hour of the end. Submit now.'}
+                      {live.phase === 'OVERDUE' && 'Was due by 9 pm. Submit now.'}
                     </p>
                   )}
                 </div>

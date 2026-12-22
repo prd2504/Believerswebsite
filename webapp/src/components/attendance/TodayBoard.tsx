@@ -328,7 +328,7 @@ export function TodayBoard({
           </table>
           </div>
         )}
-        <p className="px-4 pb-3 text-[11px] text-gray-400">On time = saved within an hour of the session ending. Sessions marked not held don&apos;t count.</p>
+        <p className="px-4 pb-3 text-[11px] text-gray-400">On time = saved by 9 pm the same day. Sessions marked not held don&apos;t count.</p>
       </div>
     </div>
   );
