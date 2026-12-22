@@ -128,4 +128,22 @@ describe('student moved to another centre but not their batch', () => {
     expect(items.map((i) => i.name)).toEqual(['Kid 1']);
     expect(items[0].detail).toContain('RBI Colony Monday to Friday');
   });
+
+  it('flags a player in a multi-hour batch whose hour is not set, not one whose hour is', () => {
+    const b = batch('b6', { startTime: '06:00', endTime: '09:00' });
+    const out = run({
+      batches: [b],
+      students: [student('1'), student('2')],
+      enrollments: [enrol('1', 'b6'), enrol('2', 'b6', { timeSlotStartTime: '07:00' })],
+    });
+    expect(out.hourNotSet).toEqual(['Kid 1']);
+  });
+
+  it('flags a batch still assigned to a suspended coach', () => {
+    const out = run({
+      batches: [batch('b1', { coachIds: ['c1', 'c2'] })],
+      coaches: [{ id: 'c1', name: 'Sachin', accountStatus: 'ACTIVE', email: 's@x.in' }, { id: 'c2', name: 'Pranay', accountStatus: 'SUSPENDED', email: 'p@x.in' }] as any,
+    });
+    expect(out.goneCoach).toEqual(['Batch b1']);
+  });
 });

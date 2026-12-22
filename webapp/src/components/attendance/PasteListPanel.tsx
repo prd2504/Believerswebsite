@@ -4,6 +4,7 @@
  * manager reviews it and taps Save as usual.
  */
 
+import { hourSlotsOf } from '@bba/shared';
 import { useMemo, useState } from 'react';
 import { X, ClipboardPaste, AlertTriangle } from 'lucide-react';
 import { cn } from '@/lib/cn';
@@ -30,13 +31,14 @@ interface Line { pasted: PastedName; options: Candidate[]; choice: Choice; note:
 function slotFor(batches: BatchDocument[], hour: number | null, fallbackBatchId: string) {
   if (hour !== null) {
     for (const b of batches) {
-      const slots = b.timeSlots?.length ? b.timeSlots : [{ startTime: b.startTime, endTime: b.endTime }];
-      const s = slots.find((x) => Number(x.startTime.slice(0, 2)) === hour);
-      if (s) return { batchId: b.id, timeSlot: `${s.startTime}–${s.endTime}` };
+      const h = hourSlotsOf(b).find((k) => Number(k.slice(0, 2)) === hour);
+      if (h) return { batchId: b.id, timeSlot: h };
     }
   }
   const b = batches.find((x) => x.id === fallbackBatchId) ?? batches[0];
-  return { batchId: b.id, timeSlot: `${b.startTime}–${b.endTime}` };
+  const slots = hourSlotsOf(b);
+  // One hour: that's it. Several and no hour given: the coach picks it on the register.
+  return { batchId: b.id, timeSlot: slots.length === 1 ? slots[0] : '' };
 }
 
 const fmtDate = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });

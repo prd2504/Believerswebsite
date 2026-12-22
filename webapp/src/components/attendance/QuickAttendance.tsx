@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, X, Clock, ShieldCheck, UserPlus, Sparkles, Trash2, ChevronDown, ChevronUp, Ban, Undo2, ClipboardPaste } from 'lucide-react';
+import { Check, X, Clock, ShieldCheck, UserPlus, Trash2, ChevronDown, ChevronUp, Ban, Undo2, ClipboardPaste } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/cn';
 import {
@@ -26,6 +26,12 @@ import {
   isFeeExemptCentre,
   centreClosureOn,
   formatMonthLabel,
+  hourSlotsOf,
+  hourSlotLabel,
+  playerSlot,
+  normaliseSlotKey,
+  compareSlots,
+  slotStart as hourStart,
 } from '@bba/shared';
 import {
   getOrCreateSession,
@@ -35,8 +41,9 @@ import {
   setSessionNotHeld,
   type AttendanceMarkInput,
 } from '@/services/attendanceService';
-import { getBatchRosterForDay } from '@/services/enrollmentService';
-import { getStudentById, getAllStudents } from '@/services/studentService';
+import { getBatchRosterForDay, updateEnrollmentTimeSlot } from '@/services/enrollmentService';
+import { AddPlayerSheet, type AddPlayerPick } from '@/components/attendance/AddPlayerSheet';
+import { getStudentById } from '@/services/studentService';
 import { PasteListPanel, type PasteApplyPlan } from '@/components/attendance/PasteListPanel';
 import { CashDialog } from '@/components/attendance/CashDialog';
 
@@ -69,7 +76,22 @@ interface QuickRow {
   offReason?: 'UNPAID' | 'NO_DAYS';
   /** Monthly fee on the enrolment, for the "Cash received" default. */
   monthlyFeePaise?: number;
+  /** The hour slots this row's batch runs, offered when its hour is unknown. */
+  hourChoices?: string[];
+  /** The enrolment behind a regular row — its hour is saved here once picked. */
+  enrollmentId?: string;
+  /** The coach picked the hour on this screen: save it to the enrolment. */
+  hourPicked?: boolean;
 }
+
+const TYPE_TAG: Partial<Record<AttendeeType, [string, string]>> = {
+  MAKEUP: ['Cover-up', 'bg-purple-100 text-purple-700'],
+  EXTRA: ['Not enrolled', 'bg-indigo-100 text-indigo-700'],
+  TRIAL: ['Trial', 'bg-pink-100 text-pink-700'],
+};
+
+/** Group key for rows whose hour isn't known yet. */
+const NO_HOUR = '';
 
 /** Fee states where a coach may take cash at the court. */
 const CASH_STATES: RegisterFeeState[] = ['DUE', 'NEW', 'UNPAID'];
@@ -127,9 +149,9 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
   const [reloadNonce, setReloadNonce] = useState(0);
   const [saveError, setSaveError] = useState('');
   const [savedAt, setSavedAt] = useState<Date | null>(null);
-  const [showPicker, setShowPicker] = useState<null | 'student' | 'trial'>(null);
+  // "Add a player" sheet, open on this hour.
+  const [addFor, setAddFor] = useState<string | null>(null);
   const [showPaste, setShowPaste] = useState(false);
-  const [pickerBatchId, setPickerBatchId] = useState('');
   const [collapsedSlots, setCollapsedSlots] = useState<Set<string>>(new Set());
   /** Enrolled but not expected this month (no fee). Not saved unless moved onto the register. */
   const [offRegister, setOffRegister] = useState<QuickRow[]>([]);
@@ -267,7 +289,9 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
               displayName: s.name,
               status: 'PRESENT',
               note: '',
-              timeSlot: `${batch.startTime}–${batch.endTime}`,
+              timeSlot: playerSlot(batch, e.timeSlotStartTime) ?? NO_HOUR,
+              hourChoices: hourSlotsOf(batch),
+              enrollmentId: e.id,
               offReason: 'NO_DAYS',
             });
           });
@@ -283,17 +307,10 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
             if (s.status !== 'ACTIVE') { dropped.push(`${s.name} (marked ${s.status})`); continue; }
 
             const r = recordById.get(s.id);
-            const slotStart = enrollment.timeSlotStartTime;
-            let timeSlot: string;
-
-            if (slotStart) {
-              const slotDef = batch.timeSlots.find((ts) => ts.startTime === slotStart);
-              timeSlot = slotDef
-                ? `${slotDef.startTime}–${slotDef.endTime}`
-                : `${slotStart}`;
-            } else {
-              timeSlot = `${batch.startTime}–${batch.endTime}`;
-            }
+            // The hour already saved on today's record wins; then the hour on
+            // their enrolment; otherwise the coach picks it once.
+            const timeSlot = normaliseSlotKey(r?.timeSlot)
+              ?? playerSlot(batch, enrollment.timeSlotStartTime) ?? NO_HOUR;
 
             // No fee data yet (never synced) reads as paid, not unpaid — an
             // empty register on rollout day would be worse than a long one.
@@ -318,6 +335,8 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
               status: r?.status ?? 'PRESENT',
               note: r?.note ?? '',
               timeSlot,
+              hourChoices: hourSlotsOf(batch),
+              enrollmentId: enrollment.id,
               feeState,
               monthlyFeePaise: enrollment.monthlyFeePaise ?? 0,
             };
@@ -345,7 +364,8 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
               displayName,
               status: r.status,
               note: r.note ?? '',
-              timeSlot: `${batch.startTime}–${batch.endTime}`,
+              timeSlot: normaliseSlotKey(r.timeSlot) ?? playerSlot(batch, null) ?? NO_HOUR,
+              hourChoices: hourSlotsOf(batch),
               walkIn:
                 r.attendeeType === 'TRIAL' && !r.studentId
                   ? { name: r.walkInName ?? '', phone: r.walkInPhone ?? '', notes: r.walkInNotes ?? '' }
@@ -399,13 +419,21 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
       map.set(r.timeSlot, arr);
     });
     return Array.from(map.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([slotLabel, slotRows]) => ({
-        slotLabel,
-        slotKey: slotLabel,
+      // Rows still needing an hour come first, so they get done.
+      .sort(([a], [b]) => (a === NO_HOUR ? -1 : b === NO_HOUR ? 1 : compareSlots(a, b)))
+      .map(([key, slotRows]) => ({
+        slotLabel: key === NO_HOUR ? 'Pick the hour' : hourSlotLabel(key),
+        slotKey: key,
         rows: slotRows.sort((a, b) => a.displayName.localeCompare(b.displayName)),
       }));
   }, [liveRows]);
+
+  /** Every hour slot running today, in time order. */
+  const todaysHours = useMemo(() => {
+    const set = new Set<string>();
+    batchesForDay.forEach((b) => { if (!notHeld.has(b.id)) hourSlotsOf(b).forEach((h) => set.add(h)); });
+    return Array.from(set).sort(compareSlots);
+  }, [batchesForDay, notHeld]);
 
   /** Fill the register from a pasted list (see PasteListPanel). Nothing is saved until Save. */
   function applyPaste(plan: PasteApplyPlan) {
@@ -421,7 +449,8 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
       displayName: student.name,
       status: 'PRESENT',
       note: 'Not enrolled in this batch — added from a pasted list',
-      timeSlot,
+      timeSlot: normaliseSlotKey(timeSlot) ?? NO_HOUR,
+      hourChoices: hourSlotsOf(batchesForDay.find((b) => b.id === batchId) ?? { startTime: '', endTime: '' }),
     }));
     const trials: QuickRow[] = plan.addTrials.map(({ name, batchId, timeSlot }) => ({
       key: `trial:${name.toLowerCase().replace(/[^a-z]+/g, '-')}_${batchId}`,
@@ -432,7 +461,8 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
       displayName: name,
       status: 'PRESENT',
       note: '',
-      timeSlot,
+      timeSlot: normaliseSlotKey(timeSlot) ?? NO_HOUR,
+      hourChoices: hourSlotsOf(batchesForDay.find((b) => b.id === batchId) ?? { startTime: '', endTime: '' }),
       walkIn: { name, phone: '' },
     }));
     setOffRegister((prev) => prev.filter((r) => !plan.bringInKeys.includes(r.key)));
@@ -503,68 +533,84 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
     );
   }
 
-  function addExistingStudent(student: StudentDocument, type: AttendeeType, batchId: string) {
-    if (rows.find((r) => r.studentId === student.id && r.batchId === batchId)) {
-      toast.info(`${student.name} is already on the list.`);
-      setShowPicker(null);
-      return;
-    }
-    const batch = batchesForDay.find((b) => b.id === batchId);
-    if (!batch) return;
-
-    setOffRegister((prev) => prev.filter((r) => r.key !== `${student.id}_${batchId}`));
-    setRows((prev) => [
-      ...prev,
-      {
-        key: `${student.id}_${batchId}`,
-        studentId: student.id,
-        batchId,
-        batchName: batch.name,
-        attendeeType: type,
-        displayName: student.name,
-        status: 'PRESENT',
-        note: '',
-        timeSlot: `${batch.startTime}–${batch.endTime}`,
-      },
-    ]);
-    setShowPicker(null);
+  /** Today's running batches that cover this hour. */
+  function batchesInHour(hour: string): BatchDocument[] {
+    return batchesForDay.filter((b) => !notHeld.has(b.id) && hourSlotsOf(b).includes(hour));
   }
 
-  function addTrial(name: string, phone: string, notes: string, batchId: string) {
-    if (!name.trim()) {
-      toast.error('Name is required for trial.');
+  /**
+   * Add someone who came in a given hour. The coach never picks a batch or a
+   * type: the batch is the one they're enrolled in if it runs this hour, and
+   * the type follows from whether they're enrolled here at all.
+   */
+  function addPlayer(pick: AddPlayerPick) {
+    const { hour } = pick;
+    const inHour = batchesInHour(hour);
+    if (inHour.length === 0) { toast.error('No session runs at that hour today.'); return; }
+
+    if (pick.kind === 'trial') {
+      const name = pick.name.trim();
+      if (!name) { toast.error('Enter the new player\'s name.'); return; }
+      const batch = inHour[0];
+      const phoneSlug = pick.phone.replace(/\D/g, '') || name.toLowerCase().replace(/[^a-z]+/g, '-');
+      const key = `trial:${phoneSlug}_${batch.id}`;
+      if (rows.some((r) => r.key === key)) { toast.info(`${name} is already on the list.`); return; }
+      setRows((prev) => [...prev, {
+        key, studentId: null, batchId: batch.id, batchName: batch.name, attendeeType: 'TRIAL',
+        displayName: name, status: 'PRESENT', note: '', timeSlot: hour, hourChoices: hourSlotsOf(batch),
+        walkIn: { name, phone: pick.phone.trim() },
+      }]);
+      toast.success(`${name} added to ${hourSlotLabel(hour)} as a trial.`);
       return;
     }
-    const batch = batchesForDay.find((b) => b.id === batchId);
-    if (!batch) return;
 
-    const phoneSlug = phone.replace(/\D/g, '') || `${Date.now()}`;
-    const key = `trial:${phoneSlug}_${batchId}`;
-    if (rows.find((r) => r.key === key)) {
-      toast.info('That trial entry already exists.');
+    const student = pick.student;
+    // Already on today's list: just move them to this hour and mark present.
+    const existing = rows.find((r) => r.studentId === student.id && inHour.some((b) => b.id === r.batchId));
+    if (existing) {
+      patch(existing.key, { timeSlot: hour, status: 'PRESENT', hourPicked: existing.timeSlot !== hour || existing.hourPicked });
+      toast.info(`${student.name} is marked present for ${hourSlotLabel(hour)}.`);
       return;
     }
-
-    setRows((prev) => [
-      ...prev,
-      {
-        key,
-        studentId: null,
-        batchId,
-        batchName: batch.name,
-        attendeeType: 'TRIAL',
-        displayName: name.trim(),
-        status: 'PRESENT',
-        note: '',
-        timeSlot: `${batch.startTime}–${batch.endTime}`,
-        walkIn: { name: name.trim(), phone: phone.trim(), notes: notes.trim() || undefined },
-      },
-    ]);
-    setShowPicker(null);
+    // Waiting in "Not on today's register" for a batch at this hour.
+    const waiting = offRegister.find((r) => r.studentId === student.id && inHour.some((b) => b.id === r.batchId));
+    if (waiting) {
+      setOffRegister((prev) => prev.filter((r) => r.key !== waiting.key));
+      setRows((prev) => [...prev, { ...waiting, status: 'PRESENT', timeSlot: hour, hourPicked: waiting.timeSlot !== hour }]);
+      toast.info(`${student.name} added to ${hourSlotLabel(hour)}.`);
+      return;
+    }
+    const own = inHour.find((b) => student.batchIds?.includes(b.id));
+    const batch = own ?? inHour[0];
+    const enrolledHere = (student.batchIds ?? []).some((id) => batches.some((b) => b.id === id && b.centreId === batch.centreId));
+    const feeState: RegisterFeeState | undefined = student.feeMonths
+      ? registerFeeState({ feeMonths: student.feeMonths, enrolledOn: null, sessionDate })
+      : undefined;
+    setRows((prev) => [...prev, {
+      key: `${student.id}_${batch.id}`,
+      studentId: student.id,
+      batchId: batch.id,
+      batchName: batch.name,
+      attendeeType: own ? 'REGULAR' : enrolledHere ? 'MAKEUP' : 'EXTRA',
+      displayName: student.name,
+      status: 'PRESENT',
+      note: '',
+      timeSlot: hour,
+      hourChoices: hourSlotsOf(batch),
+      feeState,
+    }]);
+    toast.success(`${student.name} added to ${hourSlotLabel(hour)}${own ? '' : enrolledHere ? ' as a cover-up' : ' (not enrolled here)'}.`);
   }
 
   async function handleSave() {
     if (liveRows.length === 0) return;
+    // Who came in which hour is the point of the register: anyone marked
+    // present must have an hour. Absent players don't need one.
+    const noHour = liveRows.filter((r) => r.timeSlot === NO_HOUR && (r.status === 'PRESENT' || r.status === 'LATE'));
+    if (noHour.length) {
+      setSaveError(`Pick the hour for ${noHour.map((r) => r.displayName).join(', ')} (at the top). It is remembered after today.`);
+      return;
+    }
     setSaving(true);
     setSaveError('');
 
@@ -589,6 +635,7 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
           note: r.note || undefined,
           walkIn: r.walkIn,
           feeState: r.feeState,
+          timeSlot: r.timeSlot || null,
           // A walk-in added without a phone needs its own record id, or two of
           // them saved together would land on the same record.
           ...(r.walkIn && !r.walkIn.phone.replace(/\D/g, '')
@@ -598,7 +645,17 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
         await saveAttendanceMarks(batchId, sessionDate, sessionDate, marks, userId);
       }));
 
-      toast.success(`Attendance saved for ${liveRows.length} students across ${byBatch.size} batch${byBatch.size !== 1 ? 'es' : ''}`);
+      // Remember hours picked today on the enrolment, so tomorrow's register
+      // already knows. Best effort: the attendance itself is saved.
+      const learnt = liveRows.filter((r) => r.hourPicked && r.enrollmentId && r.timeSlot);
+      if (learnt.length) {
+        const res = await Promise.allSettled(learnt.map((r) => updateEnrollmentTimeSlot(r.enrollmentId!, hourStart(r.timeSlot), userId)));
+        const failed = res.filter((x) => x.status === 'rejected').length;
+        if (failed) console.warn('[QuickAttendance] could not remember the hour for', failed, 'enrolment(s)');
+        setRows((prev) => prev.map((r) => (r.hourPicked ? { ...r, hourPicked: false } : r)));
+      }
+
+      toast.success(`Attendance saved for ${liveRows.length} players`);
       setSavedAt(new Date());
       setHasExisting(true);
       onDone?.();
@@ -789,7 +846,7 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
                 <button
                   type="button"
                   onClick={() => toggleSlotCollapse(group.slotKey)}
-                  className="flex w-full items-center justify-between rounded-t-lg bg-gray-50 px-4 py-2.5"
+                  className={cn('flex w-full items-center justify-between rounded-t-lg px-4 py-2.5', group.slotKey === NO_HOUR ? 'bg-amber-50' : 'bg-gray-50')}
                 >
                   <div className="flex items-center gap-3">
                     <span className="text-sm font-semibold text-brand-secondary">
@@ -857,17 +914,27 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
                                   ₹ Cash
                                 </button>
                               )}
-                              {row.attendeeType !== 'REGULAR' && (
-                                <span className={cn(
-                                  'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
-                                  row.attendeeType === 'MAKEUP' ? 'bg-purple-100 text-purple-700' :
-                                  row.attendeeType === 'EXTRA' ? 'bg-indigo-100 text-indigo-700' :
-                                  'bg-pink-100 text-pink-700',
-                                )}>
-                                  {row.attendeeType}
+                              {TYPE_TAG[row.attendeeType] && (
+                                <span className={cn('shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium', TYPE_TAG[row.attendeeType]![1])}>
+                                  {TYPE_TAG[row.attendeeType]![0]}
                                 </span>
                               )}
                             </div>
+                            {group.slotKey === NO_HOUR && (row.hourChoices?.length ?? 0) > 0 && (
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {row.hourChoices!.map((h) => (
+                                  <button
+                                    key={h}
+                                    type="button"
+                                    onClick={() => patch(row.key, { timeSlot: h, hourPicked: true })}
+                                    className="rounded-full border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-50"
+                                    disabled={saving}
+                                  >
+                                    {hourSlotLabel(h)}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                             {row.walkIn?.phone && (
                               <p className="text-xs text-gray-400">{row.walkIn.phone}</p>
                             )}
@@ -918,6 +985,16 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
                         </div>
                       ))}
                     </div>
+                    {group.slotKey !== NO_HOUR && (
+                      <button
+                        type="button"
+                        onClick={() => setAddFor(group.slotKey)}
+                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-gray-300 py-2 text-xs font-medium text-gray-600 hover:border-brand-primary hover:text-brand-primary"
+                        disabled={saving}
+                      >
+                        <UserPlus size={13} /> Someone else came at {group.slotLabel}?
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1005,25 +1082,11 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
         <div className="flex flex-wrap gap-2 border-t border-gray-100 pt-3">
           <button
             type="button"
-            onClick={() => {
-              setPickerBatchId(batchesForDay[0]?.id ?? '');
-              setShowPicker('student');
-            }}
+            onClick={() => setAddFor(todaysHours[0] ?? null)}
             className="btn-secondary text-xs"
-            disabled={saving}
+            disabled={saving || todaysHours.length === 0}
           >
-            <UserPlus size={14} /> Add student (makeup / extra)
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPickerBatchId(batchesForDay[0]?.id ?? '');
-              setShowPicker('trial');
-            }}
-            className="btn-secondary text-xs"
-            disabled={saving}
-          >
-            <Sparkles size={14} /> Add trial / walk-in
+            <UserPlus size={14} /> Add a player
           </button>
           <button
             type="button"
@@ -1088,159 +1151,17 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
       )}
 
       {/* Picker modals */}
-      {showPicker === 'student' && (
-        <StudentPickerWithBatch
-          batches={batchesForDay}
-          defaultBatchId={pickerBatchId}
-          excludeKeys={new Set(rows.map((r) => r.key))}
-          onPick={(student, type, batchId) => addExistingStudent(student, type, batchId)}
-          onClose={() => setShowPicker(null)}
+      {addFor !== null && (
+        <AddPlayerSheet
+          hours={todaysHours}
+          initialHour={addFor}
+          centreIds={Array.from(new Set(batchesForDay.map((b) => b.centreId)))}
+          centreBatchIds={new Set(batches.filter((b) => batchesForDay.some((d) => d.centreId === b.centreId)).map((b) => b.id))}
+          presentIds={new Set(liveRows.filter((r) => r.studentId && (r.status === 'PRESENT' || r.status === 'LATE')).map((r) => `${r.studentId}|${r.timeSlot}`))}
+          onPick={addPlayer}
+          onClose={() => setAddFor(null)}
         />
       )}
-      {showPicker === 'trial' && (
-        <TrialDialogWithBatch
-          batches={batchesForDay}
-          defaultBatchId={pickerBatchId}
-          onAdd={(name, phone, notes, batchId) => addTrial(name, phone, notes, batchId)}
-          onClose={() => setShowPicker(null)}
-        />
-      )}
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Student Picker with batch selection
-
-interface StudentPickerWithBatchProps {
-  batches: BatchDocument[];
-  defaultBatchId: string;
-  excludeKeys: Set<string>;
-  onPick: (s: StudentDocument, type: AttendeeType, batchId: string) => void;
-  onClose: () => void;
-}
-
-function StudentPickerWithBatch({ batches, defaultBatchId, excludeKeys, onPick, onClose }: StudentPickerWithBatchProps) {
-  const [students, setStudents] = useState<StudentDocument[]>([]);
-  const [search, setSearch] = useState('');
-  const [type, setType] = useState<AttendeeType>('MAKEUP');
-  const [batchId, setBatchId] = useState(defaultBatchId);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    getAllStudents()
-      .then((all) => setStudents(all.filter((s) => s.status === 'ACTIVE')))
-      .catch((err) => { console.error(err); toast.error('Failed to load students'); })
-      .finally(() => setLoading(false));
-  }, []);
-
-  const matches = useMemo(() => {
-    let filtered = students.filter((s) => !excludeKeys.has(`${s.id}_${batchId}`));
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      filtered = filtered.filter(
-        (s) => s.name.toLowerCase().includes(q) || s.guardianName.toLowerCase().includes(q) || s.phone?.includes(q),
-      );
-    }
-    return filtered.slice(0, 20);
-  }, [students, search, excludeKeys, batchId]);
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-md rounded-lg bg-white shadow-xl">
-        <div className="flex items-center justify-between border-b border-gray-100 p-3">
-          <h3 className="text-sm font-semibold text-brand-secondary">Add student to roster</h3>
-          <button onClick={onClose} className="btn-ghost p-1.5"><X size={16} /></button>
-        </div>
-        <div className="p-3 space-y-2">
-          {batches.length > 1 && (
-            <select value={batchId} onChange={(e) => setBatchId(e.target.value)} className="input text-sm">
-              {batches.map((b) => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
-            </select>
-          )}
-          <div className="flex gap-2">
-            <button type="button" onClick={() => setType('MAKEUP')} className={cn('flex-1 rounded border px-2 py-1 text-xs', type === 'MAKEUP' ? 'border-purple-300 bg-purple-50 text-purple-700' : 'border-gray-200 text-gray-500')}>
-              Makeup
-            </button>
-            <button type="button" onClick={() => setType('EXTRA')} className={cn('flex-1 rounded border px-2 py-1 text-xs', type === 'EXTRA' ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : 'border-gray-200 text-gray-500')}>
-              Extra session
-            </button>
-          </div>
-          <input type="text" placeholder="Search by name, guardian, phone…" value={search} onChange={(e) => setSearch(e.target.value)} className="input" autoFocus />
-          <div className="max-h-80 space-y-1 overflow-y-auto">
-            {loading ? (
-              <p className="py-4 text-center text-xs text-gray-400">Loading…</p>
-            ) : matches.length === 0 ? (
-              <p className="py-4 text-center text-xs text-gray-400">No matches</p>
-            ) : (
-              matches.map((s) => (
-                <button key={s.id} type="button" onClick={() => onPick(s, type, batchId)} className="w-full rounded p-2 text-left text-sm hover:bg-gray-50">
-                  <p className="font-medium text-brand-secondary">{s.name}</p>
-                  <p className="text-xs text-gray-400">{s.guardianName} {s.phone && `· ${s.phone}`}</p>
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Trial Dialog with batch selection
-
-interface TrialDialogWithBatchProps {
-  batches: BatchDocument[];
-  defaultBatchId: string;
-  onAdd: (name: string, phone: string, notes: string, batchId: string) => void;
-  onClose: () => void;
-}
-
-function TrialDialogWithBatch({ batches, defaultBatchId, onAdd, onClose }: TrialDialogWithBatchProps) {
-  const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [notes, setNotes] = useState('');
-  const [batchId, setBatchId] = useState(defaultBatchId);
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-md rounded-lg bg-white shadow-xl">
-        <div className="flex items-center justify-between border-b border-gray-100 p-3">
-          <h3 className="text-sm font-semibold text-brand-secondary">Add trial / walk-in</h3>
-          <button onClick={onClose} className="btn-ghost p-1.5"><X size={16} /></button>
-        </div>
-        <div className="space-y-3 p-3">
-          {batches.length > 1 && (
-            <div>
-              <label className="label">Batch</label>
-              <select value={batchId} onChange={(e) => setBatchId(e.target.value)} className="input text-sm">
-                {batches.map((b) => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
-                ))}
-              </select>
-            </div>
-          )}
-          <div>
-            <label className="label">Name</label>
-            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} className="input" placeholder="Trial attendee's name" />
-          </div>
-          <div>
-            <label className="label">Phone</label>
-            <input value={phone} onChange={(e) => setPhone(e.target.value)} className="input" placeholder="+91 98765 43210" />
-          </div>
-          <div>
-            <label className="label">Notes (optional)</label>
-            <input value={notes} onChange={(e) => setNotes(e.target.value)} className="input" placeholder="How did they hear about us?" />
-          </div>
-        </div>
-        <div className="flex justify-end gap-2 border-t border-gray-100 p-3">
-          <button onClick={onClose} className="btn-secondary text-xs">Cancel</button>
-          <button onClick={() => onAdd(name, phone, notes, batchId)} className="btn-primary text-xs">Add</button>
-        </div>
-      </div>
     </div>
   );
 }

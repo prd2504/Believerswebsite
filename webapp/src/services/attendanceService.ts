@@ -111,6 +111,7 @@ function recordFromFirestore(id: string, data: DocumentData): AttendanceRecord {
     note: data.note ?? null,
     markedBy: data.markedBy ?? '',
     feeState: data.feeState ?? null,
+    timeSlot: data.timeSlot ?? null,
     createdAt: toIso(data.createdAt),
     updatedAt: toIso(data.updatedAt),
     createdBy: data.createdBy ?? null,
@@ -217,6 +218,8 @@ export interface AttendanceMarkInput {
   walkIn?: { name: string; phone: string; notes?: string };
   /** RegisterFeeState at the time of marking; kept on the record for reporting. */
   feeState?: string;
+  /** Hour slot the player was in, "HH:MM-HH:MM". */
+  timeSlot?: string | null;
   /**
    * Explicit record id, for attendees that are neither a student nor a
    * phone-identified walk-in — Ruia's register is keyed by slot BOOKING id,
@@ -297,6 +300,7 @@ export async function saveAttendanceMarks(
         note: mark.note?.trim() || null,
         markedBy: userId,
         ...(mark.feeState ? { feeState: mark.feeState } : {}),
+        ...(mark.timeSlot ? { timeSlot: mark.timeSlot } : {}),
         ...(isNew ? { createdAt: serverTimestamp(), createdBy: userId } : {}),
         updatedAt: serverTimestamp(),
         updatedBy: userId,

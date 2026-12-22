@@ -29,6 +29,8 @@ import {
   isFeeExemptCentre,
   centreClosureOn,
   summariseCashHeld,
+  hourSlotLabel,
+  compareSlots,
   type AttendanceDailyDocument,
   type AttendanceDailySession,
 } from '@bba/shared';
@@ -185,6 +187,7 @@ function toDaily(s: DaySession): AttendanceDailySession {
     unpaidPresent: s.unpaidPresent.length,
     trials: s.trials.length,
     notHeldReason: s.notHeldReason,
+    byHour: s.byHour,
   };
 }
 
@@ -313,6 +316,15 @@ export function buildNightlyHtml(
         No sessions or registers are expected here, so none are reported as missing.</p>` : ''}
       ${sessions.length ? `<p style="${H3}">Registers today</p>
       <table style="width:100%;border-collapse:collapse">${sessionRows}</table>` : ''}
+      ${(() => {
+        // Who came in which hour, across every batch and plan at this centre.
+        const hours = new Map<string, number>();
+        sessions.forEach((s) => Object.entries(s.byHour ?? {}).forEach(([h, n]) => hours.set(h, (hours.get(h) ?? 0) + n)));
+        if (!hours.size) return '';
+        const line = Array.from(hours.entries()).sort(([a], [b]) => compareSlots(a, b))
+          .map(([h, n]) => `${esc(hourSlotLabel(h))}: <strong>${n}</strong>`).join(' &nbsp;·&nbsp; ');
+        return `<p style="margin:8px 0 0;font-size:13px;color:#0D1B2A">Players by hour: ${line}</p>`;
+      })()}
       ${(() => {
         if (closure) return '';
         const idle = ctx.idleBatches.filter((b) => b.centreId === cid);

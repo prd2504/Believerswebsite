@@ -145,6 +145,11 @@ export interface AttendanceRecord extends BaseDocument {
    * means they trained without a fee on record — surfaced in the nightly email.
    */
   feeState?: string | null;
+  /**
+   * The hour slot the player was in, "HH:MM-HH:MM" (see utils/hourSlots).
+   * Absent on records saved before hour slots existed.
+   */
+  timeSlot?: string | null;
 }
 
 /**

@@ -3,7 +3,7 @@
  * Each check names what it breaks and how the centre manager fixes it.
  */
 
-import { addMonths, formatMonthLabel } from '@bba/shared';
+import { addMonths, formatMonthLabel, hourSlotsOf, hourSlotLabel, playerSlot } from '@bba/shared';
 import type {
   BatchDocument, EnrollmentDocument, StudentDocument, UserDocument,
 } from '@bba/shared';
@@ -116,6 +116,32 @@ export function buildChecks(input: {
     .filter((b) => b.status === 'ACTIVE' && b.coachIds.length === 0)
     .map((b) => ({ key: b.id, name: b.name, centreId: b.centreId, detail: `${b.startTime}–${b.endTime}` }));
 
+  // A batch running several hours (Ruia 6 to 9) with a player whose hour is
+  // unknown: the coach has to pick it on the register until it's set.
+  const hourNotSet: Item[] = [];
+  enrollments.forEach((e) => {
+    const s = studentById.get(e.studentId);
+    const b = batchById.get(e.batchId);
+    if (!s || s.status !== 'ACTIVE' || !b || b.status !== 'ACTIVE') return;
+    const hours = hourSlotsOf(b);
+    if (hours.length > 1 && !playerSlot(b, e.timeSlotStartTime)) {
+      hourNotSet.push({ ...item(s, `${b.name}: runs ${hours.map(hourSlotLabel).join(', ')} — which hour?`), key: `${s.id}_${b.id}_hour` });
+    }
+  });
+
+  // Coaches who left (suspended) or were never approved, still on a batch:
+  // reminders go nowhere and payroll may credit the wrong person.
+  const coachById = new Map(coaches.map((c) => [c.id, c]));
+  const goneCoach: Item[] = [];
+  batches.filter((b) => b.status === 'ACTIVE').forEach((b) => {
+    b.coachIds.forEach((id) => {
+      const c = coachById.get(id);
+      if (c && c.accountStatus && c.accountStatus !== 'ACTIVE') {
+        goneCoach.push({ key: `${b.id}_${id}`, name: b.name, centreId: b.centreId, detail: `${c.name} (${String(c.accountStatus).toLowerCase().replace('_', ' ')}) is still assigned` });
+      }
+    });
+  });
+
   const wrongCentre: Item[] = [];
   enrollments.forEach((e) => {
     const s = studentById.get(e.studentId);
@@ -160,6 +186,14 @@ export function buildChecks(input: {
       title: 'Batches with no coach assigned',
       why: 'Nobody gets the reminder when its register is missing; it goes straight to the manager.',
       fix: 'Coaches → assign a coach to the batch.' },
+    { id: 'goneCoach', severity: 'high', items: goneCoach,
+      title: 'Batches still assigned to a coach who has left',
+      why: 'Register reminders go to someone who no longer coaches, and sessions may be credited to them.',
+      fix: 'Coaches → Edit the right coach and tick the batch; remove the old one (suspending a coach now does this).' },
+    { id: 'hourNotSet', severity: 'medium', items: hourNotSet,
+      title: 'Players whose hour is not set',
+      why: 'Their batch runs more than one hour, so the coach has to pick their hour on the register each time until it is saved.',
+      fix: 'Nothing to do in most cases: the coach picks it once on the register and it is remembered. Or set it in Roster.' },
     { id: 'coachNoEmail', severity: 'high', items: coachNoEmail,
       title: 'Coaches with no email',
       why: 'Attendance reminders cannot reach them.',

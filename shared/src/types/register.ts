@@ -167,6 +167,8 @@ export interface AttendanceDailySession {
   unpaidPresent: number;
   trials: number;
   notHeldReason: string | null;
+  /** Players present (trials included) per hour slot, "HH:MM-HH:MM" → count. */
+  byHour?: Record<string, number>;
 }
 
 export interface AttendanceDailyDocument {

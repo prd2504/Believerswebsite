@@ -20,6 +20,7 @@ import {
   where,
   arrayUnion,
   arrayRemove,
+  writeBatch,
   type DocumentData,
   type Timestamp,
 } from 'firebase/firestore';
@@ -286,11 +287,18 @@ export async function updateCoachAssignments(
 
 /** Suspend a coach — they can still log in but will see a suspended screen. */
 export async function suspendCoach(uid: string, adminId: string): Promise<void> {
-  await updateDoc(doc(db, COLLECTIONS.users, uid), {
+  // Take them off every batch too. A suspended coach left in coachIds still
+  // got register reminders and could be credited with sessions in payroll.
+  const assigned = await getDocs(query(collection(db, COLLECTIONS.batches), where('coachIds', 'array-contains', uid)));
+  const wb = writeBatch(db);
+  assigned.docs.forEach((d) => wb.update(d.ref, { coachIds: arrayRemove(uid), updatedAt: serverTimestamp(), updatedBy: adminId }));
+  wb.update(doc(db, COLLECTIONS.users, uid), {
     accountStatus: AccountStatus.SUSPENDED,
+    assignedBatchIds: [],
     updatedAt: serverTimestamp(),
     updatedBy: adminId,
   });
+  await wb.commit();
 }
 
 /** Reactivate a suspended coach. */

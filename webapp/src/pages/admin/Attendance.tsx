@@ -15,6 +15,7 @@ import { AttendanceMarker } from '@/components/attendance/AttendanceMarker';
 import { SessionHistory } from '@/components/attendance/SessionHistory';
 import { MonthlyRoster } from '@/components/attendance/MonthlyRoster';
 import { TodayBoard } from '@/components/attendance/TodayBoard';
+import { HourlyReport } from '@/components/attendance/HourlyReport';
 import {
   getSessionsByBatch,
   getAttendanceRecords,
@@ -24,7 +25,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { CardSkeleton } from '@/components/common/LoadingSkeleton';
 import type { BatchDocument, CentreDocument, StudentDocument } from '@bba/shared';
 
-type Tab = 'today' | 'quick' | 'batch' | 'roster' | 'history';
+type Tab = 'today' | 'quick' | 'hours' | 'batch' | 'roster' | 'history';
 
 export default function AttendancePage() {
   const { profile } = useAuth();
@@ -159,6 +160,14 @@ export default function AttendancePage() {
           Quick Mark
         </button>
         <button
+          onClick={() => setTab('hours')}
+          className={`flex-1 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+            tab === 'hours' ? 'bg-white text-brand-secondary shadow-sm' : 'text-gray-500 hover:text-gray-700'
+          }`}
+        >
+          By Hour
+        </button>
+        <button
           onClick={() => setTab('batch')}
           className={`flex-1 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors ${
             tab === 'batch' ? 'bg-white text-brand-secondary shadow-sm' : 'text-gray-500 hover:text-gray-700'
@@ -188,6 +197,12 @@ export default function AttendancePage() {
       {tab === 'today' && (
         <div className="card">
           <TodayBoard batches={batches} centres={centres} students={students} centreFilter={centreFilter} />
+        </div>
+      )}
+
+      {tab === 'hours' && (
+        <div className="card">
+          <HourlyReport centres={centres} centreFilter={centreFilter} />
         </div>
       )}
 

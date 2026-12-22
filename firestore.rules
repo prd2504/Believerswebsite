@@ -165,7 +165,13 @@ service cloud.firestore {
         isStudentOrParent() && resource.data.studentId in getUserDoc().data.linkedStudentIds
       );
       allow create: if isAdminLike();
-      allow update: if isAdminLike();
+      // A coach of the batch may set only which hour the player comes in
+      // (chosen once on the register, then remembered).
+      allow update: if isAdminLike() || (
+        isCoach()
+        && uid() in get(/databases/$(database)/documents/batches/$(resource.data.batchId)).data.coachIds
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['timeSlotStartTime', 'updatedAt', 'updatedBy'])
+      );
       allow delete: if isSuperAdmin();
     }
 

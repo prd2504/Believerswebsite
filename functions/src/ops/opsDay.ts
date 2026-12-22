@@ -11,6 +11,9 @@ import { db } from '../admin.js';
 import {
   batchEndTime,
   centreClosureOn,
+  hourSlotsOf,
+  normaliseSlotKey,
+  slotKey,
   type CentreClosure,
   isExpectedOnRegister,
   isFeeExemptCentre,
@@ -59,6 +62,8 @@ export interface DaySession {
   /** Present with no fee covering the month. */
   unpaidPresent: { studentId: string; name: string }[];
   trials: { name: string; phone: string | null }[];
+  /** Present players (trials included) per hour slot, "HH:MM-HH:MM" → count. */
+  byHour: Record<string, number>;
 }
 
 export interface DayContext {
@@ -210,11 +215,20 @@ export async function loadDay(date: string, nowMs: number, opts: { withRecords: 
     let absent = 0;
     const unpaidPresent: DaySession['unpaidPresent'] = [];
     const trials: DaySession['trials'] = [];
+    const byHour: Record<string, number> = {};
+    // Records saved before hours existed count under the batch's only hour,
+    // or its whole block when it has several.
+    const batchHours = hourSlotsOf({ startTime: (b.startTime as string) ?? '', endTime, timeSlots: b.timeSlots ?? [] });
+    const fallbackHour = batchHours.length === 1 ? batchHours[0] : slotKey((b.startTime as string) ?? '', endTime);
     if (opts.withRecords && ses && !ses.cancelled) {
       const recSnap = await sessionSnap.ref.collection('records').get();
       recSnap.docs.forEach((r) => {
         const rec = r.data();
         const here = rec.status === 'PRESENT' || rec.status === 'LATE';
+        if (here) {
+          const h = normaliseSlotKey(rec.timeSlot as string | undefined) ?? fallbackHour;
+          byHour[h] = (byHour[h] ?? 0) + 1;
+        }
         if (rec.attendeeType === 'TRIAL') {
           if (here) trials.push({ name: (rec.walkInName as string) ?? 'Trial', phone: (rec.walkInPhone as string) ?? null });
           return;
@@ -244,6 +258,7 @@ export async function loadDay(date: string, nowMs: number, opts: { withRecords: 
       absent,
       unpaidPresent,
       trials,
+      byHour,
     };
     return session;
   }));
