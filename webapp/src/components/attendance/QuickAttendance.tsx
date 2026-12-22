@@ -46,6 +46,7 @@ import { AddPlayerSheet, type AddPlayerPick } from '@/components/attendance/AddP
 import { getStudentById } from '@/services/studentService';
 import { PasteListPanel, type PasteApplyPlan } from '@/components/attendance/PasteListPanel';
 import { CashDialog } from '@/components/attendance/CashDialog';
+import { REGISTER_SAVED_EVENT } from '@/lib/coachSessions';
 
 const STATUS_OPTIONS: {
   value: AttendanceStatus;
@@ -428,6 +429,13 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
       }));
   }, [liveRows]);
 
+  // The hour on right now, when marking today's register live. Re-read each
+  // render; the page re-renders as the coach marks, which is often enough.
+  const nowIst = new Date(Date.now() + 5.5 * 3_600_000).toISOString();
+  const nowHour = nowIst.slice(0, 10) === sessionDate
+    ? slotGroups.map((g) => g.slotKey).find((k) => k && k.slice(0, 5) <= nowIst.slice(11, 16) && nowIst.slice(11, 16) < k.slice(6)) ?? null
+    : null;
+
   /** Every hour slot running today, in time order. */
   const todaysHours = useMemo(() => {
     const set = new Set<string>();
@@ -656,6 +664,7 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
       }
 
       toast.success(`Attendance saved for ${liveRows.length} players`);
+      window.dispatchEvent(new Event(REGISTER_SAVED_EVENT));
       setSavedAt(new Date());
       setHasExisting(true);
       onDone?.();
@@ -852,6 +861,11 @@ export function QuickAttendance({ batches, centres = [], initialDate, userId, on
                     <span className="text-sm font-semibold text-brand-secondary">
                       {group.slotLabel}
                     </span>
+                    {group.slotKey && group.slotKey === nowHour && (
+                      <span className="flex items-center gap-1 rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                        <span className="h-1.5 w-1.5 rounded-full bg-white" /> NOW
+                      </span>
+                    )}
                     <span className="rounded-full bg-white px-2 py-0.5 text-xs font-medium text-gray-600 shadow-sm">
                       {group.rows.length} student{group.rows.length !== 1 ? 's' : ''}
                     </span>

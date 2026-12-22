@@ -15,8 +15,8 @@ import { getBatchesByCoach } from '@/services/batchService';
 import { getAllCentres } from '@/services/centreService';
 import { getSessionsByDateRange } from '@/services/attendanceService';
 import { CardSkeleton } from '@/components/common/LoadingSkeleton';
-import { summariseCoachMonth, type CoachMonthSummary, type TodayStatus } from '@/lib/coachSessions';
-import { formatMonthLabel, istNow } from '@bba/shared';
+import { summariseCoachMonth, liveState, formatMinutes, type CoachMonthSummary, type TodayStatus } from '@/lib/coachSessions';
+import { formatMonthLabel, istNow, hourSlotsOf, hourSlotLabel } from '@bba/shared';
 import { getMyCashHeld, type CashPaymentRow } from '@/services/feePayService';
 import { getAllStudents } from '@/services/studentService';
 
@@ -113,7 +113,15 @@ export default function CoachDashboard() {
       ) : (
         <div className="mb-6 space-y-2">
           {summary.today.map(({ batch, status, detail }) => {
-            const st = TODAY_STYLE[status];
+            // Live phase for a batch not yet submitted: on now, over, or overdue.
+            const live = status === 'DUE' || status === 'UPCOMING'
+              ? liveState({ batch, date: today, nowMs: Date.now(), session: null, hours: hourSlotsOf(batch) })
+              : null;
+            const st = live?.phase === 'LIVE'
+              ? { label: 'Live now', cls: 'bg-red-600 text-white', icon: <span className="h-2 w-2 rounded-full bg-white" /> }
+              : live?.phase === 'OVERDUE'
+                ? { label: 'Overdue', cls: 'bg-red-100 text-red-700', icon: <AlertTriangle size={13} /> }
+                : TODAY_STYLE[status];
             const actionable = status === 'DUE' || status === 'UPCOMING' || status === 'SAVED';
             const body = (
               <>
@@ -124,6 +132,14 @@ export default function CoachDashboard() {
                     {status === 'SAVED' && detail && ` · saved ${new Date(detail).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`}
                     {(status === 'NOT_HELD' || status === 'CLOSED') && detail && ` · ${detail}`}
                   </p>
+                  {live && live.phase !== 'LATER' && live.phase !== 'OFF' && (
+                    <p className={cn('text-xs font-medium', live.phase === 'OVERDUE' ? 'text-red-600' : live.phase === 'DUE' ? 'text-amber-700' : 'text-gray-600')}>
+                      {live.phase === 'SOON' && `Starts in ${formatMinutes(live.minutesLeft ?? 0)}`}
+                      {live.phase === 'LIVE' && `${live.currentHour ? `${hourSlotLabel(live.currentHour)} on now · ` : ''}ends in ${formatMinutes(live.minutesLeft ?? 0)}`}
+                      {live.phase === 'DUE' && `Submit by ${new Date(live.deadlineMs).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })} · ${formatMinutes(live.minutesLeft ?? 0)} left`}
+                      {live.phase === 'OVERDUE' && 'Was due within an hour of the end. Submit now.'}
+                    </p>
+                  )}
                 </div>
                 <span className={cn('flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold', st.cls)}>
                   {st.icon} {st.label}

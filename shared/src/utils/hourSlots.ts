@@ -13,7 +13,7 @@
 export interface HourSlotBatch {
   startTime: string;
   endTime: string;
-  timeSlots?: ReadonlyArray<{ startTime: string; endTime: string }> | null;
+  timeSlots?: ReadonlyArray<{ startTime?: string | null; endTime?: string | null }> | null;
 }
 
 const toMin = (t: string): number => {
@@ -45,7 +45,8 @@ export function slotStart(key: string): string {
  * slot covering the whole block.
  */
 export function hourSlotsOf(batch: HourSlotBatch): string[] {
-  const set = (batch.timeSlots ?? []).filter((s) => s.startTime && s.endTime);
+  const set = (batch.timeSlots ?? [])
+    .filter((s): s is { startTime: string; endTime: string } => !!s.startTime && !!s.endTime);
   if (set.length) {
     return [...set].sort((a, b) => toMin(a.startTime) - toMin(b.startTime))
       .map((s) => slotKey(s.startTime, s.endTime));
