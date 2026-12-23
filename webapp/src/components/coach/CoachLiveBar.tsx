@@ -26,15 +26,17 @@ const URGENCY: Partial<Record<LivePhase, number>> = { OVERDUE: 4, DUE: 3, LIVE: 
 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 
-interface Item { batch: BatchDocument; state: LiveState }
+/** One session as the coach sees it: batches at the same centre and time are one item. */
+interface Item { batch: BatchDocument; name: string; state: LiveState }
 
+// The state comes first so it survives truncation on a narrow phone.
 function headline(i: Item): string {
   const s = i.state;
   switch (s.phase) {
-    case 'SOON': return `${i.batch.name} starts in ${formatMinutes(s.minutesLeft ?? 0)}`;
-    case 'LIVE': return `LIVE · ${i.batch.name}${s.currentHour ? ` · ${hourSlotLabel(s.currentHour)} now` : ''}`;
-    case 'DUE': return `${i.batch.name} is over · submit attendance by ${clock(s.deadlineMs)}`;
-    case 'OVERDUE': return `${i.batch.name} · attendance overdue since ${clock(s.deadlineMs)}`;
+    case 'SOON': return `Starts in ${formatMinutes(s.minutesLeft ?? 0)} · ${i.name}`;
+    case 'LIVE': return `LIVE${s.currentHour ? ` · ${hourSlotLabel(s.currentHour)}` : ''} · ${i.name}`;
+    case 'DUE': return `Submit by ${clock(s.deadlineMs)} · ${i.name}`;
+    case 'OVERDUE': return `Overdue · ${i.name}`;
     default: return '';
   }
 }
@@ -44,8 +46,8 @@ function subline(i: Item): string {
   switch (s.phase) {
     case 'SOON': return 'Open the register when players start arriving.';
     case 'LIVE': return `Ends in ${formatMinutes(s.minutesLeft ?? 0)}. ${s.savedAt ? 'Saved — keep updating as players arrive.' : 'Mark players as they arrive.'}`;
-    case 'DUE': return `${formatMinutes(s.minutesLeft ?? 0)} left to submit on time.`;
-    case 'OVERDUE': return 'Submit now. It counts as late on your punctuality.';
+    case 'DUE': return `Batch over. ${formatMinutes(s.minutesLeft ?? 0)} left to submit on time.`;
+    case 'OVERDUE': return `Was due by ${clock(s.deadlineMs)}. Submit now; it counts as late.`;
     default: return '';
   }
 }
@@ -113,9 +115,10 @@ export function CoachLiveBar() {
     };
   }, [isCoach, batches, loadSessions]);
 
-  const items = useMemo<Item[]>(() => batches
-    .map((batch) => ({
+  const items = useMemo<Item[]>(() => {
+    const each = batches.map((batch) => ({
       batch,
+      name: batch.name,
       state: liveState({
         batch,
         date: today,
@@ -124,10 +127,21 @@ export function CoachLiveBar() {
         closed: !!centreClosureOn(centres.find((c) => c.id === batch.centreId)?.centreCode, today),
         hours: hourSlotsOf(batch),
       }),
-    }))
-    .filter((i) => URGENCY[i.state.phase])
-    .sort((a, b) => (URGENCY[b.state.phase]! - URGENCY[a.state.phase]!) || a.state.startMs - b.state.startMs),
-  [batches, sessions, centres, now, today]);
+    })).filter((i) => URGENCY[i.state.phase]);
+    // Ruia's plan batches share one court time: show them as one session,
+    // named after the centre and the time, in its most urgent state.
+    const groups = new Map<string, Item[]>();
+    each.forEach((i) => {
+      const k = `${i.batch.centreId}|${i.batch.startTime}|${i.batch.endTime}`;
+      groups.set(k, [...(groups.get(k) ?? []), i]);
+    });
+    return Array.from(groups.values()).map((g) => {
+      const worst = [...g].sort((a, b) => URGENCY[b.state.phase]! - URGENCY[a.state.phase]!)[0];
+      if (g.length === 1) return worst;
+      const centre = centres.find((c) => c.id === worst.batch.centreId)?.name ?? worst.batch.name;
+      return { ...worst, name: `${centre.split(' ')[0]} ${hourSlotLabel(`${worst.batch.startTime}-${worst.batch.endTime}`)}` };
+    }).sort((a, b) => (URGENCY[b.state.phase]! - URGENCY[a.state.phase]!) || a.state.startMs - b.state.startMs);
+  }, [batches, sessions, centres, now, today]);
 
   const onRegister = location.pathname.startsWith(paths.coach.attendance);
 
@@ -188,7 +202,7 @@ export function CoachLiveBar() {
               <button onClick={() => closePopup(false)} className="ml-auto rounded p-1 opacity-80 hover:opacity-100" aria-label="Close"><X size={18} /></button>
             </div>
             <div className="space-y-2 px-5 py-4 text-sm text-gray-700">
-              <p className="font-semibold text-brand-secondary">{popup.item.batch.name}</p>
+              <p className="font-semibold text-brand-secondary">{popup.item.name}</p>
               {popup.item.state.phase === 'LIVE' ? (
                 <>
                   <p>{popup.item.state.currentHour ? `${hourSlotLabel(popup.item.state.currentHour)} is on now. ` : ''}Ends at {clock(popup.item.state.endMs)}.</p>
