@@ -142,6 +142,12 @@ export interface PublicFeeSyncPayload {
   /** Latest Firestore counters to mirror into Centre_Config (null = skip). */
   lastInvoiceNo: number | null;
   lastStudentNo: number | null;
+  /**
+   * Held for an admin to check (no screenshot, odd amount, parent unsure).
+   * The rows are still written, with "[PENDING] …" in Invoice_Log's Notes so
+   * the sheet's fee check doesn't count it as paid; Mark Paid flips them.
+   */
+  heldReason?: string | null;
 }
 
 // ── individual writes (each thrown error is caught by the orchestrator) ──
@@ -155,7 +161,8 @@ async function appendInvoiceLog(sheets: Sheets, p: PublicFeeSyncPayload, ts: str
       values: [[
         p.externalInvoiceNo, ts, p.externalStudentId ?? '', p.studentName,
         p.centreName, monthStr, p.batchName, p.amountRupees, p.method,
-        '', p.coachName ?? '', p.screenshotUrl ?? '', 'Via bbashuttle.com/fees',
+        '', p.coachName ?? '', p.screenshotUrl ?? '',
+        p.heldReason ? `[PENDING] Held for check: ${p.heldReason}`.slice(0, 250) : 'Via bbashuttle.com/fees',
         // Appended AFTER the existing 13 columns on purpose: Code.gs addresses
         // Invoice_Log by fixed index (INV_COL), so inserting mid-row would
         // silently shift every one of them.
@@ -351,7 +358,10 @@ export async function syncPublicFeePayment(p: PublicFeeSyncPayload): Promise<{ i
   // "sent") to stop it being read as an email-delivery confirmation. The
   // actual send outcome is logged separately by logAdminEvent() below, called
   // from onFeePaymentCreated after the real sendMail() attempt.
-  try { await appendAdminLog(sheets, ts, 'Invoice generated', p.studentName, p.centreName, `${p.externalInvoiceNo} · Rs.${p.amountRupees} · ${monthStr}`); }
+  try {
+    await appendAdminLog(sheets, ts, p.heldReason ? 'Payment held for check' : 'Invoice generated', p.studentName, p.centreName,
+      `${p.externalInvoiceNo} · Rs.${p.amountRupees} · ${monthStr}${p.heldReason ? ` · ${p.heldReason}` : ''}`);
+  }
   catch (e: any) { errors.push(`admin_logs(invoice): ${e?.message}`); }
 
   if (errors.length) {
@@ -427,7 +437,10 @@ export async function mirrorPaymentChange(c: {
 }): Promise<{ invoiceLog: boolean; centreTab: boolean }> {
   const sheets = getSheets();
   const today = formatISTDateTime(new Date().toISOString());
-  const note = c.status === 'PAID' ? `Updated in app ${today}` : `[${c.status}] in app ${today}`;
+  // Code.gs skips rows marked [REFUNDED|WAIVED|DELETED|PENDING]; any other
+  // unpaid status is written as PENDING so it can never count as paid.
+  const marker = ['REFUNDED', 'WAIVED', 'DELETED'].includes(c.status) ? c.status : 'PENDING';
+  const note = c.status === 'PAID' ? `Updated in app ${today}` : `[${marker}] in app ${today}`;
   const statusLabel: Record<string, string> = {
     PAID: 'Verified', PENDING: 'Pending Verification', REFUNDED: 'Refunded', WAIVED: 'Waived', DELETED: 'Deleted',
   };

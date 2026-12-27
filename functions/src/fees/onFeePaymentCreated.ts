@@ -3,7 +3,7 @@ import { logger } from 'firebase-functions';
 import { db, FieldValue } from '../admin.js';
 import { buildInvoiceHtml } from './invoiceEmailTemplate.js';
 import { buildWelcomeHtml } from './welcomeEmailTemplate.js';
-import { syncPublicFeePayment, logAdminEvent } from './sheetsSync.js';
+import { syncPublicFeePayment, logAdminEvent, mirrorPaymentChange } from './sheetsSync.js';
 import { sendMail } from './mailer.js';
 import { ensurePassToken } from '../passes/gatePassApi.js';
 import { GATE_PASS_CENTRE_CODE, GATE_PASS_LAUNCH_MONTH, isFeeExemptCentre, RUIA_CENTRE_CODE, coveredMonths, hasRealPhone } from '@bba/shared';
@@ -111,6 +111,76 @@ export async function autoEnrollIfMissing(
 }
 
 /**
+ * Write a HELD payment's rows to the sheet (Invoice_Log, the centre tab,
+ * Player_Directory), marked pending, so the office can see it there before
+ * anyone has checked it. Runs once per payment (heldSheetSyncedAt). When the
+ * payment is later marked PAID, the same rows are flipped to Verified rather
+ * than written again (see the PAID path below).
+ *
+ * Exported for the nightly catch-up of payments held before this existed.
+ */
+export async function syncHeldPayment(paymentId: string): Promise<'synced' | 'skipped'> {
+  const ref = db.doc(`payments/${paymentId}`);
+  const claimed = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const p = snap.data();
+    if (!snap.exists || !p || p.status !== 'PENDING' || !p.needsVerification) return null;
+    if (p.heldSheetSyncedAt || p.sideEffectsCompletedAt) return null;
+    tx.update(ref, { heldSheetSyncedAt: new Date().toISOString() });
+    return p;
+  });
+  if (!claimed) return 'skipped';
+  const p = claimed;
+  const [studentDoc, centreDoc, batchDoc] = await Promise.all([
+    db.doc(`students/${p.studentId}`).get(),
+    p.centreId ? db.doc(`centres/${p.centreId}`).get() : Promise.resolve(null),
+    p.batchId ? db.doc(`batches/${p.batchId}`).get() : Promise.resolve(null),
+  ]);
+  const student = studentDoc.data() ?? {};
+  const centre = centreDoc?.data() ?? {};
+  const centreCode = String(centre.centreCode ?? '');
+  if (isFeeExemptCentre(centreCode) || !p.externalInvoiceNo) return 'skipped';
+  let errors: string[] = [];
+  try {
+    const res = await syncPublicFeePayment({
+      externalInvoiceNo: String(p.externalInvoiceNo),
+      nowIso: String(p.createdAt ?? new Date().toISOString()),
+      externalStudentId: (student.externalStudentId as string) ?? null,
+      studentName: (student.name as string) ?? '—',
+      phone: (student.phone as string) ?? (p.payerPhone ? `+91${p.payerPhone}` : null),
+      email: (student.email as string) ?? (p.payerEmail as string) ?? null,
+      centreName: String(centre.name ?? p.centreId ?? '—'),
+      centreCode,
+      month: String(p.month),
+      billingCycle: (p.billingCycle as string) ?? 'MONTHLY',
+      coverageEndMonth: (p.coverageEndMonth as string) ?? String(p.month),
+      batchName: String(batchDoc?.data()?.name ?? ''),
+      amountRupees: Math.round(Number(p.totalAmountPaise) / 100),
+      method: String(p.method ?? ''),
+      coachName: (p.coachName as string) ?? null,
+      screenshotUrl: (p.screenshotUrl as string) ?? null,
+      lastInvoiceNo: (centre.lastInvoiceNo as number) ?? null,
+      lastStudentNo: (centre.lastStudentNo as number) ?? null,
+      heldReason: ({
+        NO_PROOF: 'no screenshot attached',
+        AMOUNT_MISMATCH: 'amount does not match a plan',
+        PAYER_UNSURE: 'parent unsure the UPI payment went through',
+      } as Record<string, string>)[String(p.verificationHoldReason)] ?? 'to be checked',
+    });
+    errors = res.errors;
+  } catch (e: any) {
+    errors = [`sync threw: ${e?.message ?? 'unknown error'}`];
+  }
+  const missedLedger = errors.some((e) => /^(Invoice_Log|Payments|sync threw)/.test(e));
+  await ref.update({
+    // A held payment whose rows never made it can be retried: clear the claim.
+    ...(missedLedger ? { heldSheetSyncedAt: null } : {}),
+    sheetSync: { status: missedLedger ? 'FAILED' : errors.length ? 'PARTIAL' : 'OK', held: true, errors: errors.slice(0, 5), at: new Date().toISOString() },
+  }).catch(() => undefined);
+  return missedLedger ? 'skipped' : 'synced';
+}
+
+/**
  * Fires when a public /fees payment is recorded. Runs all the slow side-effects
  * asynchronously — Google Sheets sync (Player_Directory, Invoice_Log,
  * Payments_<centre>, Centre_Config mirror, admin_logs) and the invoice + welcome
@@ -132,6 +202,12 @@ export const onFeePaymentCreated = onDocumentWritten(
     // (SHEETS_FORM rows are written by the Apps Script itself.)
     // Cash recorded from the register by a coach or the manager gets the same receipt.
     if (!['PUBLIC_FEES_PAGE', 'ADMIN_MANUAL', 'COACH_CASH'].includes(String(after.paymentSource))) return;
+    // Held for checking: rows go to the sheet now, marked pending.
+    if (after.status === 'PENDING' && after.needsVerification && !after.heldSheetSyncedAt) {
+      await syncHeldPayment(event.params.paymentId).catch((e) =>
+        logger.warn('[onFeePaymentCreated] held payment sheet sync failed', { error: (e as Error)?.message }));
+      return;
+    }
     if (after.status !== 'PAID') return;
 
     // Fire once — only when status transitions into PAID.
@@ -244,7 +320,23 @@ export const onFeePaymentCreated = onDocumentWritten(
     // ── Google Sheets sync (best-effort; never throws) ──
     let isNewStudent = false;
     let syncErrors: string[] = [];
-    try {
+    if (after.heldSheetSyncedAt) {
+      // Its rows went in when it was held: flip them to Verified (Notes lose
+      // the [PENDING] marker, so the sheet's fee check now counts it).
+      try {
+        await mirrorPaymentChange({
+          invoiceNo: String(after.externalInvoiceNo ?? ''),
+          centreCode,
+          amountRupees: Math.round((after.totalAmountPaise as number) / 100),
+          status: 'PAID',
+          coverageEndMonth: (after.coverageEndMonth as string) ?? (after.month as string),
+        });
+        await logAdminEvent('Payment verified', (student.name as string) ?? '—', centreName,
+          `${after.externalInvoiceNo ?? ''} · Rs.${Math.round((after.totalAmountPaise as number) / 100)}`, new Date().toISOString());
+      } catch (e: any) {
+        syncErrors = [`Invoice_Log: verify failed: ${e?.message ?? 'unknown'}`];
+      }
+    } else try {
       const res = await syncPublicFeePayment({
         externalInvoiceNo: (after.externalInvoiceNo as string) ?? '',
         nowIso: (after.paidAt as string) ?? new Date().toISOString(),

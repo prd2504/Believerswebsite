@@ -34,8 +34,10 @@ export const onPaymentSheetMirror = onDocumentWritten(
     const invoiceNo = String(p.externalInvoiceNo ?? '').trim();
     if (!invoiceNo) return;
     // Rows exist only once the payment was synced (or came from the sheet form).
-    const inSheet = !!before.sideEffectsCompletedAt || before.paymentSource === 'SHEETS_FORM';
+    const inSheet = !!before.sideEffectsCompletedAt || !!before.heldSheetSyncedAt || before.paymentSource === 'SHEETS_FORM';
     if (!inSheet) return;
+    // A held payment being marked PAID: onFeePaymentCreated flips its rows.
+    if (before.heldSheetSyncedAt && !before.sideEffectsCompletedAt && before.status === 'PENDING' && after?.status === 'PAID') return;
 
     const was = relevant(before);
     const now = after ? relevant(after) : null;
