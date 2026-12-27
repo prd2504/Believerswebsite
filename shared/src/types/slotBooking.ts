@@ -162,8 +162,8 @@ export interface SlotBookingConfig {
 }
 
 export const DEFAULT_SLOT_CONFIG: Omit<SlotBookingConfig, 'centreId' | 'updatedAt' | 'updatedBy'> = {
-  weekdayCapacity: 9,
-  saturdayCapacity: 15,
+  weekdayCapacity: 8,
+  saturdayCapacity: 8,
   isOpen: true,
   closedSlots: [],
   openAt: null,
@@ -470,3 +470,53 @@ export function bookingCoverMonths(month: string, raw: unknown): string[] | null
   }
   return list;
 }
+
+// ── Seats per slot per day ──────────────────────────────────────────────────
+// A slot's limit is per day: "no more than 8 in the 7 to 8 am batch on a
+// Wednesday". A 2-day player on Mon/Wed takes a Monday seat and a Wednesday
+// seat, not a seat on every day.
+
+export const RUIA_SATURDAY_SLOT = '07:00-09:00';
+
+/** The weekdays a slot runs (0 = Sun … 6 = Sat). */
+export function slotRunDays(slot: string): number[] {
+  if (slot === RUIA_SATURDAY_SLOT) return [6];
+  if (isTueThuSlot(slot)) return [2, 4];
+  return [1, 3, 5];
+}
+
+interface SeatBooking { planType: string; timeSlot?: string | null; selectedDays?: number[] | null }
+
+/** The days a booking attends: what was chosen, or the plan's days when it has no choice (or none was saved). */
+export function bookingDays(b: SeatBooking): number[] {
+  const chosen = (b.selectedDays ?? []).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);
+  if (chosen.length) return chosen;
+  return getSlotPlanDays(b.planType as SlotPlanType).choices;
+}
+
+/** Whether a booking sits in this slot at all (same rule as the fees page). */
+export function bookingInSlot(b: SeatBooking, slot: string): boolean {
+  if (slot === RUIA_SATURDAY_SLOT) return b.planType === 'COMPLETE_BUNDLE' || b.planType === 'GAMES_DAY';
+  return b.timeSlot === slot && ['TWO_DAY', 'THREE_DAY', 'FOUR_DAY', 'COMPLETE_BUNDLE'].includes(b.planType);
+}
+
+/** Players booked in a slot on each day it runs. */
+export function slotDayCounts(bookings: readonly SeatBooking[], slot: string): Record<number, number> {
+  const run = slotRunDays(slot);
+  const out: Record<number, number> = Object.fromEntries(run.map((d) => [d, 0]));
+  for (const b of bookings) {
+    if (!bookingInSlot(b, slot)) continue;
+    for (const d of bookingDays(b)) if (run.includes(d)) out[d] += 1;
+  }
+  return out;
+}
+
+/** Of the days asked for, the ones where this slot is already full. */
+export function fullDaysFor(bookings: readonly SeatBooking[], slot: string, days: readonly number[], cap: number): number[] {
+  const counts = slotDayCounts(bookings, slot);
+  const run = slotRunDays(slot);
+  const wanted = (days.length ? days : run).filter((d) => run.includes(d));
+  return wanted.filter((d) => (counts[d] ?? 0) >= cap);
+}
+
+export const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;

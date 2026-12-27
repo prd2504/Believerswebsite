@@ -172,3 +172,21 @@ describe('real phone numbers', () => {
     expect(hasRealPhone(null)).toBe(false);
   });
 });
+
+describe('Ruia seats per batch per day', () => {
+  it('counts each player only on their own days, and stops at the limit', async () => {
+    const { slotDayCounts, fullDaysFor } = await import('@bba/shared');
+    const b = (planType: string, timeSlot: string, selectedDays: number[] = []) => ({ planType, timeSlot, selectedDays });
+    const bookings = [
+      ...Array.from({ length: 8 }, () => b('TWO_DAY', '07:00-08:00', [1, 3])),   // 8 on Mon+Wed
+      b('THREE_DAY', '07:00-08:00'),                                              // Mon/Wed/Fri (fixed)
+      b('TWO_DAY', '08:00-09:00', [1, 5]),
+      b('GAMES_DAY', '07:00-09:00'),
+    ];
+    expect(slotDayCounts(bookings, '07:00-08:00')).toEqual({ 1: 9, 3: 9, 5: 1 });
+    expect(slotDayCounts(bookings, '07:00-09:00')).toEqual({ 6: 1 });
+    expect(fullDaysFor(bookings, '07:00-08:00', [3, 5], 8)).toEqual([3]);   // Wednesday full
+    expect(fullDaysFor(bookings, '07:00-08:00', [5], 8)).toEqual([]);       // Friday has room
+    expect(fullDaysFor(bookings, '08:00-09:00', [1, 3], 8)).toEqual([]);
+  });
+});

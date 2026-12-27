@@ -31,6 +31,7 @@ import {
   BillingCycle, QUARTERLY_LAUNCH_MONTH, CYCLE_MONTHS,
   cycleAmountPaise, cycleSavingPaise, formatCoverage, monthRank, coveredMonths,
   activeFeeNotices, istNow, hasRealPhone, isFeeExemptCentre,
+  slotDayCounts, fullDaysFor, DAY_SHORT,
   FEE_LINK_PARAM, isFeeLinkToken, suggestFeeMonth, upiPayUrl as buildUpiPayUrl,
   type SlotPlanType, type SlotBookingDocument,
 } from '@bba/shared';
@@ -304,6 +305,8 @@ export default function FeesPortal() {
 
   // Success
   const [result, setResult] = useState<FeeSubmissionResult | null>(null);
+  /** Ruia: a seat booked for a month already paid for (no payment). */
+  const [seatBooked, setSeatBooked] = useState<{ slot: string; month: string; already: boolean } | null>(null);
   /** Ruia: the payment was recorded but the seat booking failed. */
   const [bookingIssue, setBookingIssue] = useState<string | null>(null);
 
@@ -503,7 +506,9 @@ export default function FeesPortal() {
     setMaskedEmail(view.maskedEmail);
     setPayerEmail('');
     const sug = suggestFeeMonth(getDefaultMonth(), view.coveredThrough);
-    setMonth(sug.month);
+    // Ruia: a month already paid for (a credit, a 3-month plan) still needs
+    // its seat booked, so stay on it instead of jumping to the next month.
+    setMonth(ruia && sug.paidUpThrough ? getDefaultMonth() : sug.month);
     setPaidUpThrough(sug.paidUpThrough);
     setMethod('UPI');
     setBillingCycle('MONTHLY');
@@ -691,6 +696,7 @@ export default function FeesPortal() {
       // write fails, log it and still land on success; the payment is safe and
       // the coordinator reconciles the slot from the Payments sheet.
       setBookingIssue(null);
+    setSeatBooked(null);
       if (isRuia && selectedPlanType && selectedTimeSlot && slotPhone.length === 10) {
         try {
           await createBooking({
@@ -761,6 +767,7 @@ export default function FeesPortal() {
     setSubmitError('');
     setResult(null);
     setBookingIssue(null);
+    setSeatBooked(null);
     setLinkToken(null);
     setLinkError('');
     setMaskedEmail(null);
@@ -827,11 +834,46 @@ export default function FeesPortal() {
       })
     : '';
 
+  // Ruia: this month is already paid for (credit or 3-month plan): book the
+  // seat without paying.
+  const coveredUntil = selectedStudent?.coveredThrough ?? paidUpThrough ?? null;
+  const seatAlreadyPaid = isRuia && !!coveredUntil && monthRank(month) <= monthRank(coveredUntil);
+
+  async function bookPaidSeat() {
+    if (!selectedStudent || !selectedPlanType || !selectedTimeSlot) return;
+    setSubmitting(true);
+    setSlotError('');
+    try {
+      const check = await precheckBooking({
+        centreId: RUIA_BOOKING_CENTRE_ID, month, planType: selectedPlanType, timeSlot: selectedTimeSlot,
+        phone: slotPhone, studentId: selectedStudent.studentId, selectedDays, coversMonths: [month],
+      });
+      if (check.blocked) { setSlotError(check.blocked); return; }
+      if (!check.duplicate) {
+        await createBooking({
+          centreId: RUIA_BOOKING_CENTRE_ID, month, participantName: selectedStudent.name,
+          studentId: selectedStudent.studentId, participantPhone: slotPhone,
+          planType: selectedPlanType as SlotPlanType, timeSlot: selectedTimeSlot, selectedDays,
+          coversMonths: [month], amountPaise: 0,
+        });
+      }
+      setSeatBooked({ slot: selectedTimeSlot, month, already: check.duplicate });
+      setStep('success');
+    } catch (err: any) {
+      setSlotError(err?.message || 'Could not book the seat. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const selectedSlotFull = isRuia && !!selectedTimeSlot
+    && fullDaysFor(slotBookings, selectedTimeSlot, selectedDays, getSlotCapacity(selectedTimeSlot)).length > 0;
   const ruiaBlockedReason = !isRuia ? null
     : !bookingOpen ? "Bookings haven't opened yet — please wait a moment."
     : slotPhone.length !== 10 ? 'Go back and enter a valid 10-digit phone number.'
     : !selectedTimeSlot ? 'Go back and select a time slot.'
     : !daysSatisfied ? 'Go back and finish selecting your preferred days.'
+    : selectedSlotFull ? 'That time has just filled up on one of your days. Go back and pick another time or day.'
     : null;
 
   const screenshotPicker = (
@@ -1563,7 +1605,10 @@ export default function FeesPortal() {
               {ruiaTimeSlots.map((slot) => {
                 const count = getSlotCount(slot);
                 const capacity = getSlotCapacity(slot);
-                const full = count >= capacity;
+                // Seats are per day: full means full on a day this player wants.
+                const dayCounts = slotDayCounts(slotBookings, slot);
+                const fullDays = fullDaysFor(slotBookings, slot, selectedDays, capacity);
+                const full = fullDays.length > 0;
                 const names = getSlotNames(slot);
                 const isSat = isSaturdaySlot(slot);
                 const isSelected = selectedTimeSlot === slot;
@@ -1579,14 +1624,14 @@ export default function FeesPortal() {
                 }
 
                 return (
-                  // Capacity is advisory, not a hard block: a slot past its
-                  // nominal size still accepts bookings and is flagged
-                  // "Filling up" so the coaching team can allocate from the
-                  // roster afterwards, rather than turning parents away.
+                  // A slot is full when a day this player wants already has
+                  // its limit (8 by default). Full slots can't be picked, so
+                  // nobody pays for a seat that isn't there.
                   <button key={slot}
+                    disabled={full && !isSelected}
                     onClick={() => setSelectedTimeSlot(isSelected ? null : slot)}
                     className={cn(
-                      'w-full rounded-xl border p-4 text-left transition',
+                      'w-full rounded-xl border p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50',
                       isSelected ? 'border-brand-primary bg-brand-primary/10'
                         : 'border-gray-700 bg-gray-800/50 hover:border-gray-500',
                     )}>
@@ -1604,8 +1649,18 @@ export default function FeesPortal() {
                           : count >= capacity * 0.8 ? 'bg-yellow-900/50 text-yellow-300'
                           : 'bg-green-900/50 text-green-300',
                       )}>
-                        {count}/{capacity}{full ? ' · filling up' : ''}
+                        {full ? `Full on ${fullDays.map((d) => DAY_SHORT[d]).join(', ')}` : `${count} booked`}
                       </div>
+                    </div>
+                    <div className="mb-1 flex flex-wrap gap-1.5">
+                      {Object.entries(dayCounts).map(([d, n]) => (
+                        <span key={d} className={cn(
+                          'rounded-md px-1.5 py-0.5 text-[11px] font-medium',
+                          n >= capacity ? 'bg-red-900/50 text-red-300' : selectedDays.includes(Number(d)) ? 'bg-brand-primary/20 text-white' : 'bg-gray-700/60 text-gray-300',
+                        )}>
+                          {DAY_SHORT[Number(d)]} {n}/{capacity}
+                        </span>
+                      ))}
                     </div>
 
                     {/* Player names */}
@@ -1668,12 +1723,20 @@ export default function FeesPortal() {
                 if (!daysSatisfied) { setSlotError(`Please pick ${planDays?.pick ?? 0} preferred day${planDays?.pick === 1 ? '' : 's'}.`); return; }
                 if (!bookingOpen) { setSlotError("Bookings haven't opened yet — please wait a moment."); return; }
                 setSlotError('');
+                if (seatAlreadyPaid) { bookPaidSeat(); return; }
                 setPayPhase('choose'); setStep('payment');
               }}
-              disabled={!selectedTimeSlot || slotPhone.length !== 10 || !daysSatisfied || !bookingOpen}
+              disabled={!selectedTimeSlot || slotPhone.length !== 10 || !daysSatisfied || !bookingOpen || submitting}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-primary py-3 font-semibold text-white transition hover:bg-brand-primary/90 disabled:opacity-50">
-              Continue to Payment <ChevronRight size={18} />
+              {seatAlreadyPaid
+                ? (submitting ? 'Booking…' : <>Book my seat (already paid) <ChevronRight size={18} /></>)
+                : <>Continue to Payment <ChevronRight size={18} /></>}
             </button>
+            {seatAlreadyPaid && (
+              <p className="text-center text-xs text-green-400">
+                {formatMonth(month)} is already paid for {selectedStudent.name}. Nothing to pay; just book the seat.
+              </p>
+            )}
           </div>
         )}
 
@@ -1745,7 +1808,7 @@ export default function FeesPortal() {
                   const check = await Promise.race([
                     precheckBooking({
                       centreId: RUIA_BOOKING_CENTRE_ID, month, planType: selectedPlanType, timeSlot: selectedTimeSlot ?? '',
-                      phone: slotPhone, studentId: selectedStudent.studentId,
+                      phone: slotPhone, studentId: selectedStudent.studentId, selectedDays,
                       coversMonths: coveredMonths(month, CYCLE_MONTHS[effectiveCycle]),
                     }),
                     new Promise<{ duplicate: boolean; blocked: string | null }>((r) => setTimeout(() => r({ duplicate: false, blocked: null }), 6000)),
@@ -1797,6 +1860,23 @@ export default function FeesPortal() {
         )}
 
         {/* ── 6. Success ───────────────────────────────────────────── */}
+        {step === 'success' && seatBooked && !result && (
+          <div className="space-y-4 text-center">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-green-500/20">
+              <CheckCircle2 size={40} className="text-green-400" />
+            </div>
+            <h2 className="text-xl font-bold text-white">{seatBooked.already ? 'Your seat is already booked' : 'Seat booked'}</h2>
+            <p className="text-sm text-gray-300">
+              {selectedStudent?.name} · {formatTimeSlot(seatBooked.slot)} · {formatMonth(seatBooked.month)}
+            </p>
+            <p className="text-sm text-gray-400">This month is already paid for, so there is nothing to pay.</p>
+            <button onClick={handleReset}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-gray-700 bg-gray-800 py-3 font-semibold text-white transition hover:bg-gray-700">
+              Done
+            </button>
+          </div>
+        )}
+
         {step === 'success' && result && (
           <div className="space-y-4 text-center">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-green-500/20">

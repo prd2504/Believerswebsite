@@ -24,21 +24,17 @@ import { db } from '../admin.js';
 import { config } from '../config.js';
 import { checkRateLimit } from '../fees/rateLimiter.js';
 import { requireAdminLike } from '../http/requireAdmin.js';
-import { bookingCoverMonths, isBookingWindowOpen, paymentCoversMonth, SLOT_PLANS, RUIA_SLOT_BOOKING_CENTRE_ID as RUIA_SLOT_CENTRE } from '@bba/shared';
+import {
+  bookingCoverMonths, isBookingWindowOpen, paymentCoversMonth, SLOT_PLANS, RUIA_SLOT_BOOKING_CENTRE_ID as RUIA_SLOT_CENTRE,
+  bookingDays, fullDaysFor, RUIA_SATURDAY_SLOT, DAY_SHORT,
+} from '@bba/shared';
 
 const REGION = 'asia-south1';
 
 const PLAN_TYPES = ['TWO_DAY', 'THREE_DAY', 'FOUR_DAY', 'GAMES_DAY', 'COMPLETE_BUNDLE'];
 const DEAD_STATUSES = new Set(['REJECTED', 'EXPIRED']);
-const SATURDAY_SLOT = '07:00-09:00';
 /** A phone clock a few minutes fast must not lose a parent their booking at the opening minute. */
 const OPENING_GRACE_MS = 5 * 60 * 1000;
-
-/** Seats a booking takes in a slot — the same rule the fees page counts with. */
-function takesSeat(b: FirebaseFirestore.DocumentData, slot: string): boolean {
-  if (slot === SATURDAY_SLOT) return b.planType === 'COMPLETE_BUNDLE' || b.planType === 'GAMES_DAY';
-  return b.timeSlot === slot && ['TWO_DAY', 'THREE_DAY', 'FOUR_DAY', 'COMPLETE_BUNDLE'].includes(b.planType);
-}
 
 function normPhone(s: unknown): string {
   const d = String(s ?? '').replace(/\D/g, '');
@@ -53,12 +49,13 @@ interface BookingAsk {
   phone: string;
   studentId: string | null;
   coversMonths: string[];
+  selectedDays: number[];
 }
 
 type BookingVerdict =
   | { kind: 'bad'; status: number; error: string }
   | { kind: 'duplicate'; bookingId: string }
-  | { kind: 'ok'; overCapacity: boolean; taken: number; cap: number };
+  | { kind: 'ok'; overCapacity: boolean; fullNote: string | null };
 
 const validCovers = bookingCoverMonths;
 
@@ -116,11 +113,22 @@ async function evaluateBooking(a: BookingAsk): Promise<BookingVerdict> {
   }
   if (dup) return { kind: 'duplicate', bookingId: dup.id };
 
-  // Over capacity is flagged, never refused: by now the parent has usually
-  // paid, and losing a paid booking is worse than one extra seat.
-  const cap = a.timeSlot === SATURDAY_SLOT ? Number(cfg?.saturdayCapacity ?? 15) : Number(cfg?.weekdayCapacity ?? 9);
-  const taken = live.filter((d) => takesSeat(d.data(), a.timeSlot)).length;
-  return { kind: 'ok', overCapacity: taken >= cap, taken, cap };
+  // Seats are counted per slot per day (a Mon/Wed player takes a Monday and
+  // a Wednesday seat). The Complete Bundle also takes a Saturday seat.
+  const others = live.map((d) => d.data() as { planType: string; timeSlot?: string; selectedDays?: number[] });
+  const days = a.selectedDays.length ? a.selectedDays : bookingDays({ planType: a.planType });
+  const checks: { slot: string; cap: number }[] = [];
+  if (a.timeSlot && a.timeSlot !== RUIA_SATURDAY_SLOT) checks.push({ slot: a.timeSlot, cap: Number(cfg?.weekdayCapacity ?? 8) });
+  if (a.planType === 'COMPLETE_BUNDLE' || a.planType === 'GAMES_DAY' || a.timeSlot === RUIA_SATURDAY_SLOT) {
+    checks.push({ slot: RUIA_SATURDAY_SLOT, cap: Number(cfg?.saturdayCapacity ?? 8) });
+  }
+  const full = checks.flatMap((c) => fullDaysFor(others, c.slot, days, c.cap).map((d) => ({ d, cap: c.cap })));
+  const fullNote = full.length
+    ? `This time is full on ${full.map((f) => DAY_SHORT[f.d]).join(', ')} (${full[0].cap} players a day). Please pick another time or day.`
+    : null;
+  // The page refuses a full slot before payment (the check endpoint). The
+  // booking itself only flags it: by then the parent has usually paid.
+  return { kind: 'ok', overCapacity: full.length > 0, fullNote };
 }
 
 /**
@@ -156,13 +164,14 @@ export const checkSlotBookingDuplicate = onRequest(
         centreId: String(body.centreId), month, planType: String(body.planType ?? ''),
         timeSlot: String(body.timeSlot ?? ''), phone: p,
         studentId: body.studentId ? String(body.studentId) : null, coversMonths: covers,
+        selectedDays: Array.isArray(body.selectedDays) ? body.selectedDays.map(Number) : [],
       });
       // `duplicate` kept for older pages; `blocked` says why the page must
       // not let the parent pay.
       res.status(200).json({
         ok: true,
         duplicate: v.kind === 'duplicate',
-        blocked: v.kind === 'bad' ? v.error : null,
+        blocked: v.kind === 'bad' ? v.error : v.kind === 'ok' ? v.fullNote : null,
         overCapacity: v.kind === 'ok' ? v.overCapacity : false,
       });
     } catch (err) {
@@ -215,10 +224,11 @@ export const createSlotBooking = onRequest(
       const v = await evaluateBooking({
         centreId, month, planType: String(b.planType), timeSlot, phone,
         studentId: b.studentId ? String(b.studentId) : null, coversMonths: covers,
+        selectedDays: Array.isArray(b.selectedDays) ? b.selectedDays.map(Number) : [],
       });
       if (v.kind === 'bad') { res.status(v.status).json({ ok: false, error: v.error }); return; }
       if (v.kind === 'duplicate') { res.status(200).json({ ok: true, bookingId: v.bookingId, duplicate: true }); return; }
-      const { overCapacity, taken, cap } = v;
+      const { overCapacity, fullNote } = v;
 
       // Already paid for this month (the fees page records the payment just
       // before the booking): confirm the seat now, so it reaches the coach's
@@ -253,7 +263,7 @@ export const createSlotBooking = onRequest(
         selectedDays: Array.isArray(b.selectedDays) ? b.selectedDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6).slice(0, 7) : [],
         amountPaise: Number(b.amountPaise) || 0,
         status: paidFor ? 'CONFIRMED' : 'PENDING_PAYMENT',
-        ...(overCapacity ? { overCapacity: true, overCapacityNote: `Slot already had ${taken} of ${cap} seats when booked` } : {}),
+        ...(overCapacity ? { overCapacity: true, overCapacityNote: fullNote } : {}),
         upiTransactionId: null,
         verifiedBy: paidFor ? 'auto: fee paid' : null,
         verifiedAt: paidFor ? now : null,

@@ -343,6 +343,7 @@ export async function precheckBooking(input: {
   phone: string;
   studentId: string | null;
   coversMonths: string[];
+  selectedDays?: number[];
 }): Promise<{ duplicate: boolean; blocked: string | null }> {
   try {
     const res = await fetch(`${FUNCTIONS_BASE}/checkSlotBookingDuplicate`, {

@@ -89,6 +89,8 @@ import {
   DEFAULT_SLOT_CONFIG,
   TUE_THU_SLOT,
   RUIA_SLOT_BOOKING_CENTRE_ID,
+  slotDayCounts,
+  DAY_SHORT,
   QUARTERLY_LAUNCH_MONTH,
   monthRank,
   paymentCoverage,
@@ -744,56 +746,42 @@ function SlotBookingsTab({ centres, profile }: { centres: CentreDocument[]; prof
       {/* Slot fill rates */}
       <div className="mb-5 rounded-xl border border-gray-100 bg-white p-4">
         <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">
-          Slot Fill Rates — {fmtMonth(month)}
+          Players per batch per day — {fmtMonth(month)}
         </h3>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {ALL_SLOTS.map((slot) => {
-            const cnt = bookingSlotCount(bookings, slot);
+            // Per day: the limit is "8 in this batch on a Wednesday", so each
+            // day it runs is counted separately. Rejected/expired don't count.
+            const liveBookings = bookings.filter((b) => b.status !== SlotBookingStatus.REJECTED && b.status !== SlotBookingStatus.EXPIRED);
+            const counts = slotDayCounts(liveBookings, slot);
             const cap = slot === SATURDAY_SLOT ? saturdayCap : weekdayCap;
-            const pct = cap > 0 ? Math.min(100, Math.round((cnt / cap) * 100)) : 0;
-            const isFull = cnt >= cap;
             const isClosed = closedSlots.includes(slot);
+            const worst = Math.max(0, ...Object.values(counts));
+            const isFull = worst >= cap;
             return (
               <div
                 key={slot}
                 className={cn(
                   'rounded-lg border p-3',
-                  isClosed
-                    ? 'border-gray-200 bg-gray-50'
-                    : isFull
-                      ? 'border-red-100 bg-red-50'
-                      : pct >= 80
-                        ? 'border-amber-100 bg-amber-50'
+                  isClosed ? 'border-gray-200 bg-gray-50'
+                    : isFull ? 'border-red-100 bg-red-50'
+                      : worst >= cap * 0.8 ? 'border-amber-100 bg-amber-50'
                         : 'border-green-100 bg-green-50',
                 )}
               >
-                <p className="text-[10px] font-medium text-gray-500">{SLOT_DISPLAY[slot]}</p>
-                <p
-                  className={cn(
-                    'mt-1 text-lg font-bold',
-                    isClosed
-                      ? 'text-gray-400'
-                      : isFull
-                        ? 'text-red-600'
-                        : 'text-brand-secondary',
-                  )}
-                >
-                  {cnt}
-                  <span className="text-xs font-normal text-gray-400">/{cap}</span>
-                </p>
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-200">
-                  <div
-                    className={cn(
-                      'h-full rounded-full',
-                      isFull || isClosed ? 'bg-red-400' : pct >= 80 ? 'bg-amber-400' : 'bg-green-400',
-                    )}
-                    style={{ width: `${isClosed ? 100 : pct}%` }}
-                  />
+                <p className="text-[11px] font-semibold text-gray-600">{SLOT_DISPLAY[slot]}</p>
+                <div className="mt-1.5 space-y-0.5">
+                  {Object.entries(counts).map(([d, n]) => (
+                    <p key={d} className="flex items-center justify-between text-xs">
+                      <span className="text-gray-500">{DAY_SHORT[Number(d)]}</span>
+                      <span className={cn('font-semibold', n >= cap ? 'text-red-600' : 'text-brand-secondary')}>
+                        {n}<span className="font-normal text-gray-400">/{cap}</span>
+                      </span>
+                    </p>
+                  ))}
                 </div>
                 {(isFull || isClosed) && (
-                  <p className="mt-1 text-[10px] font-semibold text-red-500">
-                    {isClosed ? 'Closed' : 'FULL'}
-                  </p>
+                  <p className="mt-1 text-[10px] font-semibold text-red-500">{isClosed ? 'Closed' : 'Full on a day'}</p>
                 )}
               </div>
             );

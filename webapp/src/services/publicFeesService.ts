@@ -59,6 +59,8 @@ export interface StudentSearchResult {
   hasEmail?: boolean;
   /** No usable mobile on file — the page asks for one, with an email. */
   needsPhone?: boolean;
+  /** Last month already paid for (credits included). */
+  coveredThrough?: string | null;
 }
 
 export interface RegisterStudentResult {

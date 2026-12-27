@@ -79,6 +79,8 @@ export async function enrichStudentForFees(s: { id: string; [k: string]: any }) 
     hasEmail: !!s.email,
     /** No usable mobile on file (missing, or a placeholder like 99999 99999). */
     needsPhone: !hasRealPhone(s.phone as string | null),
+    /** Last month the fees cover (credits included): Ruia books a seat without paying for these. */
+    coveredThrough: (s.feeCoveredThrough as string | null) ?? null,
   };
 }
 
