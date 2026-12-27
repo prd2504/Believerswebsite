@@ -43,8 +43,16 @@ interface Props {
   /** Why "Yes, paid" can't be pressed yet (Ruia slot details missing), or null. */
   blockedReason: string | null;
   onConfirmPaid: (opts: { payerUnsure?: boolean }) => void;
-  /** Optional screenshot picker, shown under "Yes, paid". */
+  /** Screenshot picker, shown on the confirm step. */
   screenshotSlot?: ReactNode;
+  /** A screenshot is attached: the payment is confirmed at once, with its receipt. */
+  hasScreenshot?: boolean;
+  /**
+   * Checked before the UPI app opens (Ruia: already booked this plan?).
+   * Returns a message to stop the payment, or null to go ahead. Money must
+   * never move for a booking that will then be refused.
+   */
+  beforePay?: () => Promise<string | null>;
 }
 
 async function copyText(text: string) {
@@ -103,7 +111,8 @@ function OtherWays({ upiUrl, upiId, open: openInit = null }: { upiUrl: string; u
 
 export function UpiPayPanel(p: Props) {
   const [issue, setIssue] = useState<string | null>(null);
-  const [showShot, setShowShot] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [payError, setPayError] = useState('');
   const amount = formatINR(p.amountRupees * 100, { withDecimals: false });
 
   const intentInput = {
@@ -114,7 +123,14 @@ export function UpiPayPanel(p: Props) {
     billingCycle: p.billingCycle,
   };
 
-  function handlePay() {
+  async function handlePay() {
+    setPayError('');
+    if (p.beforePay) {
+      setChecking(true);
+      const stop = await p.beforePay().catch(() => null);
+      setChecking(false);
+      if (stop) { setPayError(stop); return; }
+    }
     // Phase first: if the UPI app reloads this page on the way back, it
     // should reopen on "Did it go through?", not on a fresh Pay button.
     p.setPhase('confirm');
@@ -143,20 +159,31 @@ export function UpiPayPanel(p: Props) {
         <div className="rounded-2xl border border-brand-primary/30 bg-gradient-to-b from-brand-primary/15 to-transparent p-5 text-center">
           <p className="text-sm text-gray-300">Amount</p>
           <p className="mt-0.5 text-4xl font-extrabold tracking-tight text-white">{amount}</p>
-          <button
-            type="button"
-            onClick={handlePay}
-            className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-green-600 py-4 text-lg font-bold text-white shadow-lg shadow-green-900/40 transition hover:bg-green-500 active:scale-[0.98]"
-          >
-            Pay {amount}
-          </button>
-          <p className="mt-2 text-xs text-gray-400">Opens GPay, PhonePe, Paytm or your bank app</p>
+          {p.blockedReason ? (
+            <p className="mt-4 rounded-xl bg-amber-500/15 p-3 text-sm text-amber-200">{p.blockedReason}</p>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={handlePay}
+                disabled={checking}
+                className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-green-600 py-4 text-lg font-bold text-white shadow-lg shadow-green-900/40 transition hover:bg-green-500 active:scale-[0.98] disabled:opacity-60"
+              >
+                {checking ? <Loader2 size={20} className="animate-spin" /> : null}
+                {checking ? 'Checking…' : `Pay ${amount}`}
+              </button>
+              <p className="mt-2 text-xs text-gray-400">Opens GPay, PhonePe, Paytm or your bank app</p>
+            </>
+          )}
+          {payError && <p className="mt-3 rounded-lg bg-red-900/30 p-2.5 text-sm text-red-300">{payError}</p>}
         </div>
 
-        <div>
-          <p className="mb-2 text-center text-xs text-gray-500">Button not working? Use one of these</p>
-          <OtherWays upiUrl={p.upiUrl} upiId={p.upiId} />
-        </div>
+        {!p.blockedReason && (
+          <div>
+            <p className="mb-2 text-center text-xs text-gray-500">Button not working? Use one of these</p>
+            <OtherWays upiUrl={p.upiUrl} upiId={p.upiId} />
+          </div>
+        )}
 
         <div className="space-y-2 border-t border-gray-800 pt-4">
           <button
@@ -191,6 +218,12 @@ export function UpiPayPanel(p: Props) {
         </div>
 
         {p.blockedReason && <p className="text-center text-xs text-amber-400">{p.blockedReason}</p>}
+
+        {/* The screenshot is what lets the payment be confirmed at once (with
+            its receipt and gate pass). Without one it is held for the office
+            to check the bank, so it is asked for here, not hidden. */}
+        {p.screenshotSlot}
+
         {errorBox}
 
         <button
@@ -203,14 +236,6 @@ export function UpiPayPanel(p: Props) {
           {p.submitting ? 'Saving…' : `Yes, ${amount} paid`}
         </button>
 
-        {p.screenshotSlot && (
-          showShot ? p.screenshotSlot : (
-            <button type="button" onClick={() => setShowShot(true)}
-              className="w-full text-center text-xs text-gray-400 hover:text-white">
-              + Add a payment screenshot (optional)
-            </button>
-          )
-        )}
 
         <div className="grid grid-cols-2 gap-2">
           <button

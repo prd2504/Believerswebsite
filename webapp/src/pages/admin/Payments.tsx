@@ -31,6 +31,7 @@ import {
   ShieldCheck,
   AlertTriangle,
   Wrench,
+  RotateCcw,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { exportPaymentsCsv } from '@/lib/csv';
@@ -73,6 +74,8 @@ import { PaymentCard } from '@/components/payments/PaymentCard';
 import { RenewalsTab } from '@/components/payments/RenewalsTab';
 import { PendingFeesTab } from '@/components/payments/PendingFeesTab';
 import { CashAndUpiPanel } from '@/components/payments/CashAndUpiPanel';
+import { BookingOpenCard } from '@/components/payments/BookingOpenCard';
+import { FeeCreditPanel } from '@/components/payments/FeeCreditPanel';
 import { PaymentForm } from '@/components/payments/PaymentForm';
 import { EmptyState } from '@/components/common/EmptyState';
 import { CardSkeleton } from '@/components/common/LoadingSkeleton';
@@ -103,7 +106,7 @@ import type {
 } from '@bba/shared';
 import type { PaymentFormValues } from '@/lib/schemas/paymentSchema';
 
-type PageTab = 'payments' | 'slotBookings' | 'renewals' | 'pendingFees' | 'launchCheck';
+type PageTab = 'payments' | 'slotBookings' | 'renewals' | 'pendingFees' | 'launchCheck' | 'credits';
 type Mode = 'list' | 'create' | 'edit';
 type ViewMode = 'card' | 'table' | 'detail';
 type SortField = 'month' | 'status' | 'total' | 'dueDate' | 'student';
@@ -607,6 +610,10 @@ function SlotBookingsTab({ centres, profile }: { centres: CentreDocument[]; prof
       </div>
 
       {/* Config editor panel */}
+      {profile && selectedCentre && (
+        <BookingOpenCard centreId={selectedCentre} month={month} config={portalConfig} adminUid={profile.id} />
+      )}
+
       {showConfigEditor && (
         <div className="mb-5 rounded-xl border border-blue-100 bg-blue-50 p-4">
           <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-blue-800">
@@ -1667,9 +1674,24 @@ export default function PaymentsPage() {
           <ShieldCheck size={14} className="inline mr-1" />
           Launch Check
         </button>
+        {isSuperAdmin && (
+          <button
+            type="button"
+            onClick={() => setPageTab('credits')}
+            className={cn(
+              'flex-1 rounded-md py-2 text-sm font-medium transition-colors',
+              pageTab === 'credits' ? 'bg-white text-brand-secondary shadow-sm' : 'text-gray-500 hover:text-gray-700',
+            )}
+          >
+            <RotateCcw size={14} className="inline mr-1" />
+            Credits
+          </button>
+        )}
       </div>
 
-      {pageTab === 'pendingFees' ? (
+      {pageTab === 'credits' && isSuperAdmin ? (
+        <FeeCreditPanel />
+      ) : pageTab === 'pendingFees' ? (
         <PendingFeesTab month={monthFilter || currentMonth()} />
       ) : pageTab === 'renewals' ? (
         <RenewalsTab

@@ -54,7 +54,7 @@ import {
   subscribeToBookings,
   subscribeToConfig,
   createBooking,
-  checkDuplicatePhone,
+  precheckBooking,
 } from '@/services/slotBookingService';
 
 // ── Constants ───────────────────────────────────────────────────────────────
@@ -286,6 +286,7 @@ export default function FeesPortal() {
     weekdayCapacity: 9, saturdayCapacity: 15,
     isOpen: true, openAt: null as string | null,
     openAtByMonth: null as Record<string, string> | null,
+    closedSlots: [] as string[],
   });
   // Which weekdays the participant will attend — only asked when the plan
   // leaves a choice (2-day, 4-day); derived silently otherwise.
@@ -302,16 +303,22 @@ export default function FeesPortal() {
 
   // Success
   const [result, setResult] = useState<FeeSubmissionResult | null>(null);
+  /** Ruia: the payment was recorded but the seat booking failed. */
+  const [bookingIssue, setBookingIssue] = useState<string | null>(null);
 
-  // ── Real-time slot subscription (Ruia only, while on slot step) ───────────
+  // ── Real-time slot subscription (Ruia: slot and payment steps) ───────────
+  // Kept on the payment step too: after the UPI app reloads the page, the
+  // opening time and closed slots must still be known, or the page would
+  // fall back to "open" and let a parent pay for a booking that is refused.
   useEffect(() => {
-    if (!isRuia || step !== 'slot') return;
+    if (!isRuia || (step !== 'slot' && step !== 'payment')) return;
     const unsub1 = subscribeToBookings(RUIA_BOOKING_CENTRE_ID, month, setSlotBookings);
     const unsub2 = subscribeToConfig(RUIA_BOOKING_CENTRE_ID, (cfg) => {
       setSlotConfig({
         weekdayCapacity: cfg.weekdayCapacity, saturdayCapacity: cfg.saturdayCapacity,
         isOpen: cfg.isOpen, openAt: cfg.openAt,
         openAtByMonth: cfg.openAtByMonth ?? null,
+        closedSlots: cfg.closedSlots ?? [],
       });
     });
     return () => { unsub1(); unsub2(); };
@@ -319,7 +326,7 @@ export default function FeesPortal() {
 
   // Keep `now` fresh while the countdown is on screen.
   useEffect(() => {
-    if (!isRuia || step !== 'slot') return;
+    if (!isRuia || (step !== 'slot' && step !== 'payment')) return;
     const id = setInterval(() => setNow(new Date()), 15_000);
     return () => clearInterval(id);
   }, [isRuia, step]);
@@ -616,18 +623,11 @@ export default function FeesPortal() {
     setSubmitting(true);
     setSubmitError('');
     try {
-      // Ruia only: verify this phone hasn't already booked this plan/month
-      // BEFORE taking payment. Doing it first means a duplicate is caught while
-      // nothing has been charged — never a paid-but-rejected booking.
-      if (isRuia && selectedPlanType && selectedTimeSlot && slotPhone.length === 10) {
-        const isDup = await checkDuplicatePhone(slotPhone, RUIA_BOOKING_CENTRE_ID, month, selectedPlanType as SlotPlanType);
-        if (isDup) {
-          setSubmitError(`A booking for ${selectedPlanType.replace('_', ' ')} in ${formatMonth(month)} already exists for this phone number.`);
-          setSubmitting(false);
-          return;
-        }
-      }
-
+      // Ruia's booking rules (opening time, closed slot, already booked) are
+      // checked before the UPI app opens (UpiPayPanel beforePay). By the time
+      // the parent confirms, the money has moved: the payment is always
+      // recorded, and a booking that then fails is kept on the payment and
+      // shown to the parent and the office instead of vanishing.
       let screenshotUrl: string | null = null;
       if (screenshotFile) {
         try {
@@ -673,6 +673,9 @@ export default function FeesPortal() {
         billingCycle: effectiveCycle,
         intentId,
         payerUnsure: opts.payerUnsure || undefined,
+        slotRequest: isRuia && selectedPlanType ? {
+          planType: selectedPlanType, timeSlot: selectedTimeSlot ?? '', selectedDays, phone: slotPhone,
+        } : undefined,
       });
       if (paymentResult.feeLinkToken && selectedCentre) {
         rememberPayer({ token: paymentResult.feeLinkToken, name: paymentResult.studentName || selectedStudent.name, centreName: selectedCentre.name });
@@ -684,6 +687,7 @@ export default function FeesPortal() {
       // invite the parent to submit again and be charged twice. If the booking
       // write fails, log it and still land on success; the payment is safe and
       // the coordinator reconciles the slot from the Payments sheet.
+      setBookingIssue(null);
       if (isRuia && selectedPlanType && selectedTimeSlot && slotPhone.length === 10) {
         try {
           await createBooking({
@@ -703,8 +707,9 @@ export default function FeesPortal() {
             coversMonths: coveredMonths(month, CYCLE_MONTHS[effectiveCycle]),
             amountPaise: effectiveAmount * 100,
           });
-        } catch (bookingErr) {
+        } catch (bookingErr: any) {
           console.error('[FeesPortal] payment recorded but slot booking failed — coordinator to reconcile', bookingErr);
+          setBookingIssue(bookingErr?.message || 'The slot could not be booked automatically.');
         }
       }
 
@@ -751,6 +756,7 @@ export default function FeesPortal() {
     setScreenshotPreview(null);
     setSubmitError('');
     setResult(null);
+    setBookingIssue(null);
     setLinkToken(null);
     setLinkError('');
     setMaskedEmail(null);
@@ -843,8 +849,8 @@ export default function FeesPortal() {
     <div className="min-h-screen bg-gradient-to-b from-brand-secondary via-brand-secondary to-[#0D1B2E]">
       {/* Header */}
       <header className="px-4 pb-4 pt-8 text-center">
-        <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-brand-primary shadow-lg shadow-brand-primary/30">
-          <BadgeIndianRupee size={28} className="text-white" />
+        <div className="mx-auto mb-2 flex h-16 w-16 items-center justify-center rounded-2xl bg-white p-1.5 shadow-lg shadow-black/30">
+          <img src="/logo.png" alt="BBA Sports" className="h-full w-full object-contain" />
         </div>
         <h1 className="text-xl font-bold text-white">{COMPANY.brandName}</h1>
         <p className="mt-1 text-sm text-gray-400">Fee Payment Portal</p>
@@ -1451,11 +1457,12 @@ export default function FeesPortal() {
                 <p className="font-semibold text-amber-200">
                   {slotConfig.isOpen ? 'Booking opens shortly' : 'Bookings are closed'}
                 </p>
-                {slotConfig.isOpen && slotConfig.openAt && (
+                {slotConfig.isOpen && (slotConfig.openAtByMonth?.[month] ?? slotConfig.openAt) && (
                   <p className="mt-1 text-sm text-amber-100/90">
                     {formatMonth(month)} slots open at{' '}
                     <strong>
-                      {new Date(slotConfig.openAt).toLocaleString('en-IN', {
+                      {new Date((slotConfig.openAtByMonth?.[month] ?? slotConfig.openAt)!).toLocaleString('en-IN', {
+                        timeZone: 'Asia/Kolkata',
                         day: 'numeric', month: 'short',
                         hour: 'numeric', minute: '2-digit', hour12: true,
                       })}
@@ -1531,6 +1538,16 @@ export default function FeesPortal() {
                 const names = getSlotNames(slot);
                 const isSat = isSaturdaySlot(slot);
                 const isSelected = selectedTimeSlot === slot;
+                const closed = slotConfig.closedSlots.includes(slot);
+
+                if (closed) {
+                  return (
+                    <div key={slot} className="w-full rounded-xl border border-gray-800 bg-gray-900/40 p-4 text-left opacity-60">
+                      <span className="font-semibold text-gray-400">{formatTimeSlot(slot)}</span>
+                      <span className="ml-2 rounded-full bg-gray-700 px-2 py-0.5 text-xs text-gray-300">Closed for new bookings</span>
+                    </div>
+                  );
+                }
 
                 return (
                   // Capacity is advisory, not a hard block: a slot past its
@@ -1693,6 +1710,22 @@ export default function FeesPortal() {
                 blockedReason={ruiaBlockedReason}
                 onConfirmPaid={(o) => handleSubmit(o)}
                 screenshotSlot={screenshotPicker}
+                hasScreenshot={!!screenshotFile}
+                beforePay={isRuia && selectedPlanType ? async () => {
+                  // Never let money move for a booking that will be refused.
+                  const check = await Promise.race([
+                    precheckBooking({
+                      centreId: RUIA_BOOKING_CENTRE_ID, month, planType: selectedPlanType, timeSlot: selectedTimeSlot ?? '',
+                      phone: slotPhone, studentId: selectedStudent.studentId,
+                      coversMonths: coveredMonths(month, CYCLE_MONTHS[effectiveCycle]),
+                    }),
+                    new Promise<{ duplicate: boolean; blocked: string | null }>((r) => setTimeout(() => r({ duplicate: false, blocked: null }), 6000)),
+                  ]);
+                  if (check.blocked) return `${check.blocked} Nothing has been charged.`;
+                  return check.duplicate
+                    ? `${selectedStudent.name} already has a ${SLOT_PLANS.find((x) => x.planType === selectedPlanType)?.label ?? 'booking'} for ${formatMonth(month)}. No need to pay again. If that is wrong, use "Payment not going through?" below.`
+                    : null;
+                } : undefined}
               />
             ) : (
               <>
@@ -1752,6 +1785,18 @@ export default function FeesPortal() {
                     ? `We've recorded your payment for ${formatMonth(month)}. Our team will check the bank statement first. You'll get your invoice by email once it's confirmed.`
                     : `The amount doesn't match a standard fee for ${formatMonth(month)}, so our team will verify it first. You'll get your invoice by email once it's confirmed.`}
             </p>
+            {result.alreadyRecorded && (
+              <p className="rounded-xl border border-sky-400/30 bg-sky-400/10 p-3 text-left text-sm text-sky-100">
+                This month was already recorded for {result.studentName}, so nothing new was added. If you have just
+                paid a second time by mistake, tap &ldquo;Payment not going through?&rdquo; on the payment screen next time, or message the academy, and it will be refunded.
+              </p>
+            )}
+            {bookingIssue && (
+              <div className="rounded-xl border border-amber-400/40 bg-amber-400/10 p-3 text-left text-sm text-amber-100">
+                <p className="font-semibold text-white">Your payment is safe. Your seat needs the office.</p>
+                <p className="mt-1">{bookingIssue} The office has your slot request and will confirm your seat. You don&apos;t need to pay or book again.</p>
+              </div>
+            )}
             <div className="rounded-xl border border-gray-700 bg-gray-800/50 p-4 text-left text-sm">
               <div className="space-y-2">
                 <div className="flex justify-between"><span className="text-gray-400">Student</span><span className="font-medium text-white">{result.studentName}</span></div>

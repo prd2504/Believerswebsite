@@ -23,14 +23,97 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { db } from '../admin.js';
 import { config } from '../config.js';
 import { checkRateLimit } from '../fees/rateLimiter.js';
+import { bookingCoverMonths, isBookingWindowOpen, SLOT_PLANS } from '@bba/shared';
 
 const REGION = 'asia-south1';
 
 const PLAN_TYPES = ['TWO_DAY', 'THREE_DAY', 'FOUR_DAY', 'GAMES_DAY', 'COMPLETE_BUNDLE'];
+const DEAD_STATUSES = new Set(['REJECTED', 'EXPIRED']);
+const SATURDAY_SLOT = '07:00-09:00';
+/** A phone clock a few minutes fast must not lose a parent their booking at the opening minute. */
+const OPENING_GRACE_MS = 5 * 60 * 1000;
+
+/** Seats a booking takes in a slot — the same rule the fees page counts with. */
+function takesSeat(b: FirebaseFirestore.DocumentData, slot: string): boolean {
+  if (slot === SATURDAY_SLOT) return b.planType === 'COMPLETE_BUNDLE' || b.planType === 'GAMES_DAY';
+  return b.timeSlot === slot && ['TWO_DAY', 'THREE_DAY', 'FOUR_DAY', 'COMPLETE_BUNDLE'].includes(b.planType);
+}
 
 function normPhone(s: unknown): string {
   const d = String(s ?? '').replace(/\D/g, '');
   return d.length === 12 && d.startsWith('91') ? d.slice(2) : d;
+}
+
+interface BookingAsk {
+  centreId: string;
+  month: string;
+  planType: string;
+  timeSlot: string;
+  phone: string;
+  studentId: string | null;
+  coversMonths: string[];
+}
+
+type BookingVerdict =
+  | { kind: 'bad'; status: number; error: string }
+  | { kind: 'duplicate'; bookingId: string }
+  | { kind: 'ok'; overCapacity: boolean; taken: number; cap: number };
+
+const validCovers = bookingCoverMonths;
+
+/**
+ * Every rule a booking must pass, in one place, used both by the check the
+ * page runs BEFORE the parent pays and by the booking itself — so a booking
+ * the check allowed is never refused after the money has moved.
+ */
+async function evaluateBooking(a: BookingAsk): Promise<BookingVerdict> {
+  const plan = SLOT_PLANS.find((p) => p.planType === a.planType);
+  if (!plan) return { kind: 'bad', status: 400, error: 'Unknown plan' };
+  if (a.timeSlot && !plan.timeSlots.includes(a.timeSlot)) {
+    return { kind: 'bad', status: 400, error: 'That time slot is not part of this plan. Go back and pick another.' };
+  }
+
+  const cfgSnap = await db.collection('slotBookingConfig').doc(a.centreId).get();
+  const cfg = cfgSnap.exists ? cfgSnap.data()! : null;
+  if (cfg) {
+    const gate = { isOpen: cfg.isOpen !== false, openAt: cfg.openAt ?? null, openAtByMonth: cfg.openAtByMonth ?? null };
+    // Every month the booking covers must be open: a 3-month plan started a
+    // month early must not reach into a month whose bookings haven't opened.
+    const shut = a.coversMonths.find((m) => !isBookingWindowOpen(gate, new Date(Date.now() + OPENING_GRACE_MS), m));
+    if (shut) {
+      const at = cfg.openAtByMonth?.[shut] ?? cfg.openAt;
+      return {
+        kind: 'bad', status: 403,
+        error: cfg.isOpen === false
+          ? 'Bookings are closed right now.'
+          : `Bookings for ${new Date(`${shut}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'long' })} open ${at ? new Date(at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : 'soon'}.`,
+      };
+    }
+    if (Array.isArray(cfg.closedSlots) && cfg.closedSlots.includes(a.timeSlot)) {
+      return { kind: 'bad', status: 409, error: 'That slot is closed for new bookings. Please pick another.' };
+    }
+  }
+
+  const sameMonth = await db.collection('slotBookings')
+    .where('centreId', '==', a.centreId).where('month', '==', a.month).get();
+  const live = sameMonth.docs.filter((d) => !DEAD_STATUSES.has(String(d.data().status ?? '')));
+
+  // The same player booking the same plan again (a second tap, a retry). A
+  // sibling on the same parent phone is a different student, not a duplicate.
+  const samePlan = live.filter((d) => d.data().planType === a.planType);
+  let dup = a.studentId ? samePlan.find((d) => d.data().studentId === a.studentId) : undefined;
+  if (!dup) {
+    const unlinked = samePlan.filter((d) => !d.data().studentId || !a.studentId);
+    const contacts = await Promise.all(unlinked.map((d) => d.ref.collection('private').doc('contact').get()));
+    dup = unlinked.find((_, i) => contacts[i].exists && normPhone(contacts[i].data()?.participantPhone) === a.phone);
+  }
+  if (dup) return { kind: 'duplicate', bookingId: dup.id };
+
+  // Over capacity is flagged, never refused: by now the parent has usually
+  // paid, and losing a paid booking is worse than one extra seat.
+  const cap = a.timeSlot === SATURDAY_SLOT ? Number(cfg?.saturdayCapacity ?? 15) : Number(cfg?.weekdayCapacity ?? 9);
+  const taken = live.filter((d) => takesSeat(d.data(), a.timeSlot)).length;
+  return { kind: 'ok', overCapacity: taken >= cap, taken, cap };
 }
 
 /**
@@ -45,33 +128,36 @@ export const checkSlotBookingDuplicate = onRequest(
   async (req, res): Promise<void> => {
     if (req.method !== 'POST') { res.status(405).json({ ok: false }); return; }
 
-    const { phone, centreId, month, planType } = req.body ?? {};
-    const p = normPhone(phone);
-    if (p.length !== 10 || !centreId || !month) {
+    const body = req.body ?? {};
+    const p = normPhone(body.phone);
+    const month = String(body.month ?? '');
+    if (p.length !== 10 || !body.centreId || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(month)) {
       res.status(400).json({ ok: false, error: 'phone, centreId and month are required' });
       return;
     }
 
     const ip = req.ip ?? req.header('x-forwarded-for') ?? 'anon';
-    if (!checkRateLimit(`slotdup:${ip}`, 30, 10 * 60 * 1000)) {
+    if (!checkRateLimit(`slotdup:${ip}`, 200, 10 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many requests' });
       return;
     }
 
     try {
-      let q = db.collection('slotBookings')
-        .where('centreId', '==', centreId)
-        .where('month', '==', month);
-      if (planType) q = q.where('planType', '==', planType);
-      const snap = await q.get();
-
-      // Candidate set is one centre+month+plan, so this is a handful of docs.
-      const contacts = await Promise.all(
-        snap.docs.map((d) => d.ref.collection('private').doc('contact').get()),
-      );
-      const duplicate = contacts.some((c) => c.exists && normPhone(c.data()?.participantPhone) === p);
-
-      res.status(200).json({ ok: true, duplicate });
+      const covers = validCovers(month, body.coversMonths);
+      if (!covers) { res.status(400).json({ ok: false, error: 'Invalid months' }); return; }
+      const v = await evaluateBooking({
+        centreId: String(body.centreId), month, planType: String(body.planType ?? ''),
+        timeSlot: String(body.timeSlot ?? ''), phone: p,
+        studentId: body.studentId ? String(body.studentId) : null, coversMonths: covers,
+      });
+      // `duplicate` kept for older pages; `blocked` says why the page must
+      // not let the parent pay.
+      res.status(200).json({
+        ok: true,
+        duplicate: v.kind === 'duplicate',
+        blocked: v.kind === 'bad' ? v.error : null,
+        overCapacity: v.kind === 'ok' ? v.overCapacity : false,
+      });
     } catch (err) {
       logger.error('[checkSlotBookingDuplicate] failed', { err });
       // Fail OPEN: a checker that errors must not block a legitimate booking.
@@ -99,20 +185,36 @@ export const createSlotBooking = onRequest(
 
     if (name.length < 2) { res.status(400).json({ ok: false, error: 'Name is required' }); return; }
     if (phone.length !== 10) { res.status(400).json({ ok: false, error: 'A 10-digit phone is required' }); return; }
-    if (!b.centreId || !b.month) { res.status(400).json({ ok: false, error: 'centreId and month are required' }); return; }
+    if (!b.centreId || !/^\d{4}-\d{2}$/.test(String(b.month ?? ''))) {
+      res.status(400).json({ ok: false, error: 'centreId and month (YYYY-MM) are required' });
+      return;
+    }
     if (!PLAN_TYPES.includes(b.planType)) { res.status(400).json({ ok: false, error: 'Unknown plan' }); return; }
 
     const ip = req.ip ?? req.header('x-forwarded-for') ?? 'anon';
-    if (!checkRateLimit(`slotbook:${phone || ip}`, 10, 10 * 60 * 1000)) {
+    if (!checkRateLimit(`slotbook:${phone || ip}`, 10, 10 * 60 * 1000)
+      || !checkRateLimit(`slotbook-ip:${ip}`, 60, 10 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many requests. Try again shortly.' });
       return;
     }
 
     try {
+      const centreId = String(b.centreId);
+      const month = String(b.month);
+      const timeSlot = String(b.timeSlot ?? '');
+      const covers = validCovers(month, b.coversMonths);
+      if (!covers) { res.status(400).json({ ok: false, error: 'Invalid months' }); return; }
+
+      const v = await evaluateBooking({
+        centreId, month, planType: String(b.planType), timeSlot, phone,
+        studentId: b.studentId ? String(b.studentId) : null, coversMonths: covers,
+      });
+      if (v.kind === 'bad') { res.status(v.status).json({ ok: false, error: v.error }); return; }
+      if (v.kind === 'duplicate') { res.status(200).json({ ok: true, bookingId: v.bookingId, duplicate: true }); return; }
+      const { overCapacity, taken, cap } = v;
+
       const now = new Date().toISOString();
-      const coversMonths: string[] = Array.isArray(b.coversMonths) && b.coversMonths.length
-        ? b.coversMonths.map(String)
-        : [String(b.month)];
+      const coversMonths = covers;
 
       const ref = db.collection('slotBookings').doc();
 
@@ -128,9 +230,10 @@ export const createSlotBooking = onRequest(
         studentId: b.studentId ? String(b.studentId) : null,
         planType: b.planType,
         timeSlot: String(b.timeSlot ?? ''),
-        selectedDays: Array.isArray(b.selectedDays) ? b.selectedDays : [],
+        selectedDays: Array.isArray(b.selectedDays) ? b.selectedDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6).slice(0, 7) : [],
         amountPaise: Number(b.amountPaise) || 0,
         status: 'PENDING_PAYMENT',
+        ...(overCapacity ? { overCapacity: true, overCapacityNote: `Slot already had ${taken} of ${cap} seats when booked` } : {}),
         upiTransactionId: null,
         verifiedBy: null,
         verifiedAt: null,
@@ -146,7 +249,7 @@ export const createSlotBooking = onRequest(
       });
       await batch.commit();
 
-      logger.info('[createSlotBooking] created', { bookingId: ref.id, centreId: b.centreId, month: b.month });
+      logger.info('[createSlotBooking] created', { bookingId: ref.id, centreId, month, overCapacity });
       res.status(201).json({ ok: true, bookingId: ref.id });
     } catch (err) {
       logger.error('[createSlotBooking] failed', { err });

@@ -7,7 +7,7 @@ export const submitFeePaymentSchema = z.object({
   externalStudentId: z.string().optional(),
   phone: z.string().optional(),
   email: z.string().email().optional().nullable(),
-  month: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM format'),
+  month: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM format'),
   amountRupees: z.number().positive('Amount must be positive'),
   method: z.enum(['UPI', 'CASH', 'BANK_TRANSFER']),
   screenshotUrl: z.string().url().optional().nullable(),
@@ -25,6 +25,14 @@ export const submitFeePaymentSchema = z.object({
   // The parent says money left their account but the UPI app showed failed
   // or pending. Recorded, but held for an admin to check the bank first.
   payerUnsure: z.boolean().optional(),
+  // Ruia: the seat the parent asked for, kept on the payment so a booking
+  // that fails after payment can be made by hand.
+  slotRequest: z.object({
+    planType: z.string().max(30),
+    timeSlot: z.string().max(30),
+    selectedDays: z.array(z.number().int().min(0).max(6)).max(7),
+    phone: z.string().max(15),
+  }).optional(),
 }).refine(
   (d) => d.studentId || d.studentName || d.externalStudentId || d.phone,
   { message: 'At least one of studentId, studentName, externalStudentId, or phone is required' },

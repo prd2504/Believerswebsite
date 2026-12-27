@@ -42,7 +42,7 @@ export const searchStudents = onRequest(
 
     // One parent types several letters, so allow a few lookups per name.
     const ip = req.ip ?? req.header('x-forwarded-for') ?? 'anon';
-    if (!checkRateLimit(`search:${ip}`, 60, 5 * 60 * 1000)) {
+    if (!checkRateLimit(`search:${ip}`, 300, 5 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many requests. Try again in a few minutes.' });
       return;
     }

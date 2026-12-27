@@ -29,6 +29,7 @@ import {
   isFeeExemptCentre,
   centreClosureOn,
   summariseCashHeld,
+  RUIA_SLOT_BOOKING_CENTRE_ID,
   hourSlotLabel,
   compareSlots,
   type AttendanceDailyDocument,
@@ -457,6 +458,33 @@ async function unconfirmedAttempts(nowMs: number): Promise<string[]> {
   return out;
 }
 
+/**
+ * Ruia payments from the last week with no slot booking for that month — a
+ * booking refused after payment (slot closed, double tap) or never created.
+ * The parent has paid; the coordinator needs to give them a seat.
+ */
+async function ruiaPaidNoBooking(ctx: DayContext, nowMs: number): Promise<string[]> {
+  const rui = Array.from(ctx.centres.values()).find((c) => c.code === 'RUI');
+  if (!rui) return [];
+  const since = new Date(nowMs - 7 * 86_400_000).toISOString();
+  const pays = await db.collection('payments').where('centreId', '==', rui.id).get();
+  const recent = pays.docs.map((d) => d.data())
+    .filter((p) => p.status === 'PAID' && String(p.createdAt ?? '') >= since && p.paymentSource !== 'ADMIN_MANUAL');
+  if (!recent.length) return [];
+  const bookings = await db.collection('slotBookings').where('centreId', '==', RUIA_SLOT_BOOKING_CENTRE_ID).get();
+  const seated = new Set<string>();
+  bookings.docs.forEach((d) => {
+    const b = d.data();
+    if (['REJECTED', 'EXPIRED'].includes(String(b.status)) || !b.studentId) return;
+    const covers: string[] = Array.isArray(b.coversMonths) && b.coversMonths.length ? b.coversMonths : [String(b.month)];
+    covers.forEach((m) => seated.add(`${b.studentId}|${m}`));
+  });
+  return recent
+    .filter((p) => !seated.has(`${p.studentId}|${p.month}`))
+    .map((p) => `${ctx.students.get(p.studentId)?.name ?? 'Unknown'} (${formatMonthLabel(String(p.month))}`
+      + `${p.slotRequest?.timeSlot ? `, asked for ${p.slotRequest.timeSlot}` : ''}${p.slotRequest?.phone ? `, ${p.slotRequest.phone}` : ''}, ${p.externalInvoiceNo ?? ''})`);
+}
+
 async function openUpiIssues(): Promise<string[]> {
   const snap = await db.collection('upiIssues').where('status', '==', 'OPEN').get();
   return snap.docs.map((d) => {
@@ -510,6 +538,10 @@ export async function runNightlyDigest(date: string, opts: { send: boolean }) {
   const cashHeld = await step('cash with coaches', problems, [] as string[], () => cashWithCollectors());
   const unconfirmed = await step('unconfirmed UPI attempts', problems, [] as string[], () => unconfirmedAttempts(nowMs));
   const upiProblems = await step('UPI problems', problems, [] as string[], () => openUpiIssues());
+  const noSeat = await step('Ruia payments without a booking', problems, [] as string[], () => ruiaPaidNoBooking(ctx, nowMs));
+  if (noSeat.length) {
+    problems.unshift(`<strong>${noSeat.length}</strong> Ruia payment${noSeat.length === 1 ? '' : 's'} with no slot booking — give them a seat in Admin → Payments → Slot Bookings: ${noSeat.slice(0, 15).map(esc).join(', ')}`);
+  }
   if (cashHeld.length) {
     problems.unshift(`Cash taken at the court, not yet handed in: ${cashHeld.map(esc).join(', ')}. Mark it received in Admin → Payments → Cash with coaches.`);
   }

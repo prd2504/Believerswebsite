@@ -329,6 +329,33 @@ export async function checkDuplicatePhone(
   }
 }
 
+/**
+ * Every booking rule the server applies (opening time, closed slot, the same
+ * player already booked), checked BEFORE the parent pays. `blocked` is the
+ * reason to stop; a failed check never blocks (the server re-checks).
+ */
+export async function precheckBooking(input: {
+  centreId: string;
+  month: string;
+  planType: string;
+  timeSlot: string;
+  phone: string;
+  studentId: string | null;
+  coversMonths: string[];
+}): Promise<{ duplicate: boolean; blocked: string | null }> {
+  try {
+    const res = await fetch(`${FUNCTIONS_BASE}/checkSlotBookingDuplicate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const data = await res.json().catch(() => null);
+    return { duplicate: data?.duplicate === true, blocked: typeof data?.blocked === 'string' ? data.blocked : null };
+  } catch {
+    return { duplicate: false, blocked: null };
+  }
+}
+
 // ── Config management (admin) ─────────────────────────────────────────────────
 
 export async function updateBookingConfig(
@@ -382,4 +409,18 @@ export async function getBookingContacts(
   );
   results.forEach(([id, c]) => { if (c) out.set(id, c); });
   return out;
+}
+
+/**
+ * When bookings for one month open (IST ISO, e.g. "2026-12-27T18:30:00+05:30").
+ * Stored per month so scheduling January can never close December. The
+ * booking function enforces it too, so nobody can book early by calling it
+ * directly.
+ */
+export async function setBookingOpenAt(centreId: string, month: string, openAtIso: string, adminUid: string): Promise<void> {
+  await setDoc(
+    doc(db, CONFIG_COL, centreId),
+    { centreId, openAtByMonth: { [month]: openAtIso }, updatedAt: serverTimestamp(), updatedBy: adminUid },
+    { merge: true },
+  );
 }

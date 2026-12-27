@@ -34,6 +34,8 @@ export interface FeeSubmissionResult {
   pendingReason?: 'PAYER_UNSURE' | 'AMOUNT_MISMATCH' | 'NO_PROOF' | null;
   /** Opens this student's own payment screen next time — kept on the phone. */
   feeLinkToken?: string | null;
+  /** This month was already recorded for the student (a retry, or paid before). */
+  alreadyRecorded?: boolean;
 }
 
 export interface CentreOption {
@@ -157,12 +159,30 @@ export async function submitFeePayment(input: {
   intentId?: string | null;
   /** Money debited but the UPI app said failed/pending — held for an admin to check. */
   payerUnsure?: boolean;
+  /** Ruia: the seat asked for, kept on the payment in case the booking fails. */
+  slotRequest?: { planType: string; timeSlot: string; selectedDays: number[]; phone: string };
 }): Promise<FeeSubmissionResult> {
   const res = await fetch(`${FUNCTIONS_BASE}/submitFeePayment`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
+  // The same submission sent again (the first answer was lost on a weak
+  // connection, or a second tap): it is already recorded, so this is done,
+  // not an error.
+  if (res.status === 409) {
+    const data = await res.clone().json().catch(() => null);
+    if (data?.sameMonth && data.existingPaymentId) {
+      return {
+        paymentId: data.existingPaymentId,
+        externalInvoiceNo: data.externalInvoiceNo ?? '—',
+        externalStudentId: data.externalStudentId ?? '',
+        studentName: data.studentName ?? '',
+        pendingVerification: !!data.pendingVerification,
+        alreadyRecorded: true,
+      };
+    }
+  }
 
   const data = await parseJsonResponse(res, 'Submission failed');
   return data;

@@ -266,8 +266,15 @@ export const onFeePaymentCreated = onDocumentWritten(
       },
     }).catch((e) => logger.warn('[onFeePaymentCreated] could not record sheetSync', { error: e?.message }));
 
-    // ── Recipient email (student, then guardian's user) ──
+    // ── Recipient email (student, then guardian's user, then the payer) ──
     let recipientEmail = (student.email as string | null) ?? null;
+    if (!recipientEmail && after.payerEmail) {
+      // Now that the payment is PAID, the payer's address can go on the
+      // student so reminders and the next receipt reach them too.
+      recipientEmail = String(after.payerEmail);
+      await db.doc(`students/${studentId}`).update({ email: recipientEmail, updatedAt: new Date().toISOString() })
+        .catch((e) => logger.warn('[onFeePaymentCreated] could not save payer email', { error: e?.message }));
+    }
     if (!recipientEmail && student.guardianUserId) {
       const userDoc = await db.doc(`users/${student.guardianUserId}`).get();
       if (userDoc.exists) recipientEmail = (userDoc.data()!.email as string) ?? null;

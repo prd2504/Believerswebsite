@@ -21,6 +21,33 @@ export interface FeeNotice {
 
 export const FEE_NOTICES: readonly FeeNotice[] = [
   {
+    id: 'fees-jan-2027',
+    centreCodes: ['DAD', 'RBI', 'RUI'],
+    from: '2026-12-25',
+    until: '2027-01-05',
+    tone: 'warning',
+    title: 'January fees: last date 5 January',
+    body: 'Please pay January fees on this page by Tuesday, 5 January. Already paid ahead, or carried forward from October at Ruia? The page shows "Paid up to January" and there is nothing to pay.',
+  },
+  {
+    id: 'ruia-bookings-jan-2027',
+    centreCodes: ['RUI'],
+    from: '2026-12-26',
+    until: '2027-01-05',
+    tone: 'info',
+    title: 'January slot bookings open Sunday 27 December, 6:30 pm',
+    body: 'Book your time slot and pay on this page. Seats in each slot are first come, first served. The booking opens on its own at 6:30 pm; if you are early, the page counts down.',
+  },
+  {
+    id: 'gate-pass-dadar-jan',
+    centreCodes: ['DAD'],
+    from: '2027-01-01',
+    until: '2027-01-31',
+    tone: 'info',
+    title: 'Gate pass for Dadar',
+    body: 'Your January gate pass is emailed as soon as your fee is recorded. Keep it on your phone (or printed) and show it at the gate. Entry is by gate pass.',
+  },
+  {
     id: 'fees-dec-2026',
     centreCodes: ['DAD', 'RBI'],
     from: '2026-11-25',
@@ -51,7 +78,7 @@ export const FEE_NOTICES: readonly FeeNotice[] = [
     id: 'ruia-reopens-dec-2026',
     centreCodes: ['RUI'],
     from: '2026-12-15',
-    until: '2026-12-31',
+    until: '2026-12-24',
     tone: 'info',
     title: 'Ruia College reopens Wednesday 16 December',
     body: 'Paid for October? The rest of December is free, nothing to pay. Everyone else, including anyone whose October fee was refunded, pays half the monthly fee for 16 to 31 December. Fees are back to normal from January, due by 5 January.',

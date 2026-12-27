@@ -24,7 +24,7 @@ import {
   paymentCoverage,
   formatCoverage,
   isFeeExemptCentre,
-  knownFeeAmountsPaise,
+  cycleAmountPaise,
   type BillingCycle,
 } from '@bba/shared';
 
@@ -121,7 +121,9 @@ export const recordCashPayment = onRequest(
       const enrolFee = enrolment?.data().monthlyFeePaise as number | undefined;
       if (enrolFee) monthly.push(enrolFee);
       const totalPaise = input.amountRupees * 100;
-      const known = knownFeeAmountsPaise(monthly);
+      const known = new Set(cycle === 'QUARTERLY'
+        ? monthly.filter((m) => m > 0).map((m) => cycleAmountPaise(m, 'QUARTERLY'))
+        : monthly.filter((m) => m > 0));
       const needsVerification = known.size > 0 && !known.has(totalPaise);
 
       if (!student.externalStudentId) {

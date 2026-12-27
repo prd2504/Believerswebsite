@@ -51,7 +51,7 @@ export const feeIntent = onRequest(
     const ip = req.ip ?? req.header('x-forwarded-for') ?? 'anon';
     const limit = input.kind === 'ISSUE' ? 5 : 20;
     if (!checkRateLimit(`intent:${input.kind}:${input.studentId}`, limit, 30 * 60 * 1000)
-      || !checkRateLimit(`intent-ip:${ip}`, 40, 30 * 60 * 1000)) {
+      || !checkRateLimit(`intent-ip:${ip}`, 300, 30 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many requests. Try again in a few minutes.' });
       return;
     }

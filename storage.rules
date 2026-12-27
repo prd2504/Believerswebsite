@@ -47,7 +47,9 @@ service firebase.storage {
     // update/delete stay closed so a screenshot can never be swapped for a
     // different one after a payment has been recorded against it.
     match /fee-screenshots/{centreId}/{filename} {
-      allow read: if true;
+      // get, not list: a screenshot is reachable only through its own random
+      // link; nobody can list the folder to see everyone else's.
+      allow get: if true;
       allow create: if request.resource.size < 5 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
       allow update, delete: if false;
@@ -58,7 +60,9 @@ service firebase.storage {
     // optional-screenshot fallback — bookings arrived with no proof of payment
     // and no error anywhere.
     match /court-bookings/{centreId}/{filename} {
-      allow read: if true;
+      // get, not list: a screenshot is reachable only through its own random
+      // link; nobody can list the folder to see everyone else's.
+      allow get: if true;
       allow create: if request.resource.size < 5 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
       allow update, delete: if false;

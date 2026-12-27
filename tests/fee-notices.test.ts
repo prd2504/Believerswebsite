@@ -17,4 +17,11 @@ describe('fees page notices', () => {
     expect(activeFeeNotices('RBI', '2026-11-12')).toEqual([]);
     expect(activeFeeNotices('RUI', '2026-10-30')).toEqual([]);
   });
+  it('January: fees notice for Dadar, RBI and Ruia till the 5th; Ruia booking notice; Dadar gate pass in January', () => {
+    expect(activeFeeNotices('RBI', '2026-12-27').map((n) => n.id)).toEqual(['fees-jan-2027']);
+    expect(activeFeeNotices('RUI', '2026-12-27').map((n) => n.id)).toEqual(['fees-jan-2027', 'ruia-bookings-jan-2027']);
+    expect(activeFeeNotices('DAD', '2027-01-02').map((n) => n.id)).toEqual(['fees-jan-2027', 'gate-pass-dadar-jan']);
+    expect(activeFeeNotices('DAD', '2027-01-06').map((n) => n.id)).toEqual(['gate-pass-dadar-jan']);
+    expect(activeFeeNotices('BAN', '2026-12-27')).toEqual([]);
+  });
 });

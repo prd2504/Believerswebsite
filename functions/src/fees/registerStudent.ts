@@ -29,6 +29,13 @@ function maskLocal(local: string): string {
   return d.length >= 6 ? `${d.slice(0, 2)}****${d.slice(-4)}` : '—';
 }
 
+/** "Aarav Mehta" → "Aarav M." */
+function shortName(full: string): string {
+  const parts = full.trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return parts[0] ?? '';
+  return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
+}
+
 export const registerStudent = onRequest(
   {
     region: 'asia-south1',
@@ -48,7 +55,9 @@ export const registerStudent = onRequest(
     }
     const input = parsed.data;
 
-    if (!checkRateLimit(`register:${input.phone}`, 3, 60 * 60 * 1000)) {
+    const ip = req.ip ?? req.header('x-forwarded-for') ?? 'anon';
+    if (!checkRateLimit(`register:${input.phone}`, 3, 60 * 60 * 1000)
+      || !checkRateLimit(`register-ip:${ip}`, 30, 60 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many registrations. Try again later.' });
       return;
     }
@@ -109,7 +118,9 @@ export const registerStudent = onRequest(
           error: 'This phone number is already registered to another player.',
           existingPlayers: samePhone.map((d) => ({
             studentId: d.id,
-            name: d.data().name,
+            // First name and initial only: enough for a parent to recognise
+            // their own child, not enough to turn this into a phone lookup.
+            name: shortName(String(d.data().name ?? '')),
             maskedPhone: maskLocal(d.data().phone),
           })),
         });

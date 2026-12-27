@@ -450,3 +450,23 @@ export function slotStartTime(timeSlot: string): string | null {
   const m = /^(\d{2}:\d{2})/.exec(timeSlot);
   return m ? m[1] : null;
 }
+
+/**
+ * The months a slot booking covers, checked on the server: just its own
+ * month, or three months in a row starting with it (a 3-month plan).
+ * Anything else is refused (null), so a booking can never claim months its
+ * opening time doesn't allow.
+ */
+export function bookingCoverMonths(month: string, raw: unknown): string[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return [month];
+  const list = raw.map(String);
+  if (list.length !== 1 && list.length !== 3) return null;
+  let m = month;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] !== m) return null;
+    const [y, mo] = m.split('-').map(Number);
+    const d = new Date(y, mo, 1);
+    m = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  }
+  return list;
+}

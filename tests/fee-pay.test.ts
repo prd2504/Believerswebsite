@@ -142,3 +142,19 @@ describe('Ruia half-price December 2026', () => {
     expect(ids).not.toContain('ruia-closed-dec-2026');
   });
 });
+
+describe('slot booking months (server check)', () => {
+  it('accepts its own month or three in a row, refuses anything else', async () => {
+    const { bookingCoverMonths, isBookingWindowOpen } = await import('@bba/shared');
+    expect(bookingCoverMonths('2026-12', undefined)).toEqual(['2026-12']);
+    expect(bookingCoverMonths('2026-11', ['2026-11', '2026-12', '2027-01'])).toEqual(['2026-11', '2026-12', '2027-01']);
+    expect(bookingCoverMonths('2026-11', ['2027-01'])).toBeNull();
+    expect(bookingCoverMonths('2026-11', ['2026-11', '2027-01'])).toBeNull();
+    expect(bookingCoverMonths('2026-11', ['2026-11', '2026-12', '2027-02'])).toBeNull();
+    // A November 3-month booking reaches January, so January's opening time applies.
+    const cfg = { isOpen: true, openAt: null, openAtByMonth: { '2027-01': '2026-12-27T18:30:00+05:30' } };
+    const covers = bookingCoverMonths('2026-11', ['2026-11', '2026-12', '2027-01'])!;
+    expect(covers.every((m) => isBookingWindowOpen(cfg, new Date('2026-12-27T18:00:00+05:30'), m))).toBe(false);
+    expect(covers.every((m) => isBookingWindowOpen(cfg, new Date('2026-12-27T18:31:00+05:30'), m))).toBe(true);
+  });
+});

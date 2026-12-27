@@ -13,7 +13,7 @@ import {
   paymentCoverage,
   formatCoverage,
   isFeeExemptCentre,
-  knownFeeAmountsPaise,
+  cycleAmountPaise,
   SLOT_PLANS,
   slotPlanPricePaise,
   RUIA_CENTRE_CODE,
@@ -211,15 +211,11 @@ export const submitFeePayment = onRequest(
         externalStudentId = await assignExternalStudentId(centreId, input.centreCode, student.id);
       }
 
-      // --- Persist payer email onto the student so the invoice trigger has a recipient ---
-      // Only fill when the student has no email yet — never overwrite an existing one.
-      if (input.email && !student.email) {
-        await db.collection('students').doc(student.id).update({
-          email: input.email,
-          updatedAt: new Date().toISOString(),
-        });
-        student.email = input.email;
-      }
+      // The payer's email goes on the payment, not straight onto the student:
+      // this endpoint is public, so a stranger who knows a studentId must not
+      // be able to plant their address on the record. It is copied to the
+      // student once the payment is PAID (below, and in onFeePaymentCreated
+      // when an admin marks a held payment paid).
 
       // --- Look up active enrollment for batchId ---
       const enrollSnap = await db.collection('enrollments')
@@ -256,10 +252,22 @@ export const submitFeePayment = onRequest(
 
       const incoming = { month: input.month, coverageMonths: months, coverageEndMonth: endMonth };
 
+      // A screenshot counts once: a URL already filed on another payment
+      // (copied from an earlier receipt, say) is not proof of this one.
+      let hasProof = !isSheets && isFeeScreenshotUrl(input.screenshotUrl, centreId, config.feeScreenshotBuckets);
+      if (hasProof) {
+        const reused = await db.collection('payments')
+          .where('screenshotUrl', '==', input.screenshotUrl).limit(1).get();
+        if (!reused.empty) hasProof = false;
+      }
+
       const clash = priorSnap.docs.find((d) => {
         const p = d.data();
         // A refunded or waived payment no longer holds the months it covered.
         if (p.status === 'REFUNDED' || p.status === 'WAIVED') return false;
+        // A held public claim with no proof must not lock out a parent who
+        // now pays with a screenshot (it may have been a stranger's attempt).
+        if (hasProof && p.status === 'PENDING' && p.needsVerification && p.paymentSource === 'PUBLIC_FEES_PAGE') return false;
         if (p.batchId !== batchId) return false;
         return coverageOverlaps(incoming, {
           month: p.month,
@@ -283,6 +291,13 @@ export const submitFeePayment = onRequest(
             `Nothing has been charged again.`,
           existingPaymentId: clash.id,
           coveredThrough: covered.end,
+          // Lets the page treat a retry of the same submission (the first
+          // response was lost on a weak connection) as done, not as an error.
+          sameMonth: p.month === input.month,
+          externalInvoiceNo: p.externalInvoiceNo ?? null,
+          externalStudentId,
+          studentName: student.name,
+          pendingVerification: p.status === 'PENDING',
         });
         return;
       }
@@ -324,15 +339,11 @@ export const submitFeePayment = onRequest(
           // Full prices always; the half-month price too for a part-open month.
           SLOT_PLANS.forEach((p) => monthly.push(p.amountPaise, slotPlanPricePaise(p, input.month)));
         }
-        const known = knownFeeAmountsPaise(monthly);
-        // A screenshot counts once: a URL already filed on another payment
-        // (copied from an earlier receipt, say) is not proof of this one.
-        let hasProof = isFeeScreenshotUrl(input.screenshotUrl, centreId, config.feeScreenshotBuckets);
-        if (hasProof) {
-          const reused = await db.collection('payments')
-            .where('screenshotUrl', '==', input.screenshotUrl).limit(1).get();
-          if (!reused.empty) hasProof = false;
-        }
+        // Compared against the cycle actually being paid: a monthly price sent
+        // as "3 months" must not buy three months.
+        const known = new Set(cycle === 'QUARTERLY'
+          ? monthly.filter((m) => m > 0).map((m) => cycleAmountPaise(m, 'QUARTERLY'))
+          : monthly.filter((m) => m > 0));
         const verdict = publicPaymentVerdict({
           payerUnsure: !!input.payerUnsure,
           amountMatchesPlan: known.size === 0 || known.has(totalPaise),
@@ -392,6 +403,8 @@ export const submitFeePayment = onRequest(
         receiptPdfPath: null,
         externalInvoiceNo,
         screenshotUrl: input.screenshotUrl ?? null,
+        payerEmail: input.email ?? null,
+        slotRequest: input.slotRequest ?? null,
         coachName: input.coachName ?? null,
         // Carried through so the onFeePaymentCreated trigger can auto-enrol a
         // student who has no batch link yet — see that file.
@@ -404,6 +417,15 @@ export const submitFeePayment = onRequest(
       };
 
       const paymentRef = await db.collection('payments').add(paymentData);
+
+      // A paid payment fills a missing student email (never overwrites one).
+      // Held payments wait for an admin's Mark Paid (see onFeePaymentCreated).
+      if (input.email && !student.email && !needsVerification) {
+        await db.collection('students').doc(student.id)
+          .update({ email: input.email, updatedAt: new Date().toISOString() })
+          .catch((e) => logger.warn('[submitFeePayment] could not save payer email', { error: e?.message }));
+        student.email = input.email;
+      }
 
       logger.info('[submitFeePayment] created', {
         paymentId: paymentRef.id,
