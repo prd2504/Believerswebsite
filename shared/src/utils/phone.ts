@@ -63,3 +63,17 @@ export function formatIndianPhoneForDisplay(value: string | null | undefined): s
   const digits = value.slice(3); // drop +91
   return `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
 }
+
+/**
+ * A real mobile number we can reach: a valid Indian mobile that isn't a
+ * placeholder typed to get past a form (99999 99999, 12345 67890, one digit
+ * repeated, and the like).
+ */
+export function hasRealPhone(raw: string | null | undefined): boolean {
+  const e164 = raw ? normaliseIndianPhone(String(raw)) : null;
+  if (!e164) return false;
+  const ten = e164.slice(3);
+  if (/^(\d)\1{9}$/.test(ten)) return false;
+  if (['1234567890', '9876543210', '9123456789', '9999999990', '9000000000', '9898989898'].includes(ten)) return false;
+  return true;
+}

@@ -25,6 +25,8 @@ export const submitFeePaymentSchema = z.object({
   // The parent says money left their account but the UPI app showed failed
   // or pending. Recorded, but held for an admin to check the bank first.
   payerUnsure: z.boolean().optional(),
+  // A mobile number from the payer when the student has none on file.
+  payerPhone: z.string().regex(/^[6-9]\d{9}$/, 'Enter a 10-digit mobile number').optional(),
   // Ruia: the seat the parent asked for, kept on the payment so a booking
   // that fails after payment can be made by hand.
   slotRequest: z.object({

@@ -6,7 +6,7 @@ import { buildWelcomeHtml } from './welcomeEmailTemplate.js';
 import { syncPublicFeePayment, logAdminEvent } from './sheetsSync.js';
 import { sendMail } from './mailer.js';
 import { ensurePassToken } from '../passes/gatePassApi.js';
-import { GATE_PASS_CENTRE_CODE, GATE_PASS_LAUNCH_MONTH, isFeeExemptCentre } from '@bba/shared';
+import { GATE_PASS_CENTRE_CODE, GATE_PASS_LAUNCH_MONTH, isFeeExemptCentre, RUIA_CENTRE_CODE, coveredMonths, hasRealPhone } from '@bba/shared';
 import { generateExternalInvoiceNo } from './invoiceCounter.js';
 import { ensureFeeLinkToken, studentFeeLink } from './feeLink.js';
 
@@ -218,6 +218,29 @@ export const onFeePaymentCreated = onDocumentWritten(
       }
     }
 
+    // ── Ruia: confirm the seat this payment pays for ──
+    // A fees-page booking starts PENDING_PAYMENT; once its fee is PAID it is
+    // a real seat and must reach the coach's register without a manual step.
+    if (centreCode === RUIA_CENTRE_CODE) {
+      try {
+        const paidMonths = coveredMonths(String(after.month), Number(after.coverageMonths) || 1);
+        const bookings = await db.collection('slotBookings').where('studentId', '==', studentId).get();
+        const nowIso0 = new Date().toISOString();
+        await Promise.all(bookings.docs
+          .filter((d) => {
+            const b = d.data();
+            const covers: string[] = Array.isArray(b.coversMonths) && b.coversMonths.length ? b.coversMonths : [String(b.month)];
+            return b.status === 'PENDING_PAYMENT' && covers.some((m) => paidMonths.includes(m));
+          })
+          .map((d) => d.ref.update({
+            status: 'CONFIRMED', paymentId: event.params.paymentId,
+            verifiedBy: 'auto: fee paid', verifiedAt: nowIso0, updatedAt: nowIso0,
+          })));
+      } catch (e: any) {
+        logger.warn('[onFeePaymentCreated] could not confirm the Ruia booking', { studentId, error: e?.message });
+      }
+    }
+
     // ── Google Sheets sync (best-effort; never throws) ──
     let isNewStudent = false;
     let syncErrors: string[] = [];
@@ -274,6 +297,10 @@ export const onFeePaymentCreated = onDocumentWritten(
       recipientEmail = String(after.payerEmail);
       await db.doc(`students/${studentId}`).update({ email: recipientEmail, updatedAt: new Date().toISOString() })
         .catch((e) => logger.warn('[onFeePaymentCreated] could not save payer email', { error: e?.message }));
+    }
+    if (after.payerPhone && !hasRealPhone(student.phone as string | null)) {
+      await db.doc(`students/${studentId}`).update({ phone: `+91${after.payerPhone}`, updatedAt: new Date().toISOString() })
+        .catch((e) => logger.warn('[onFeePaymentCreated] could not save payer phone', { error: e?.message }));
     }
     if (!recipientEmail && student.guardianUserId) {
       const userDoc = await db.doc(`users/${student.guardianUserId}`).get();

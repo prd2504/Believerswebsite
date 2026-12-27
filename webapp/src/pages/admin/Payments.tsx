@@ -55,6 +55,7 @@ import {
   subscribeToConfig,
   updateBookingConfig,
   getBookingContacts,
+  confirmPaidBookings,
 } from '@/services/slotBookingService';
 import {
   getMonthlySummary,
@@ -75,6 +76,7 @@ import { RenewalsTab } from '@/components/payments/RenewalsTab';
 import { PendingFeesTab } from '@/components/payments/PendingFeesTab';
 import { CashAndUpiPanel } from '@/components/payments/CashAndUpiPanel';
 import { BookingOpenCard } from '@/components/payments/BookingOpenCard';
+import { AddSlotBookingDialog } from '@/components/payments/AddSlotBookingDialog';
 import { FeeCreditPanel } from '@/components/payments/FeeCreditPanel';
 import { PaymentForm } from '@/components/payments/PaymentForm';
 import { EmptyState } from '@/components/common/EmptyState';
@@ -385,6 +387,8 @@ function SlotBookingsTab({ centres, profile }: { centres: CentreDocument[]; prof
   const [statusFilter, setStatusFilter] = useState('');
   const [slotView, setSlotView] = useState<'list' | 'roster'>('list');
   const [showConfigEditor, setShowConfigEditor] = useState(false);
+  const [showAddBooking, setShowAddBooking] = useState(false);
+  const [confirmingPaid, setConfirmingPaid] = useState(false);
   const [configDraft, setConfigDraft] = useState({
     weekdayCapacity: DEFAULT_SLOT_CONFIG.weekdayCapacity,
     saturdayCapacity: DEFAULT_SLOT_CONFIG.saturdayCapacity,
@@ -612,6 +616,47 @@ function SlotBookingsTab({ centres, profile }: { centres: CentreDocument[]; prof
       {/* Config editor panel */}
       {profile && selectedCentre && (
         <BookingOpenCard centreId={selectedCentre} month={month} config={portalConfig} adminUid={profile.id} />
+      )}
+
+      {profile && selectedCentre === RUIA_SLOT_BOOKING_CENTRE_ID && (
+        <div className="mb-5 flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setShowAddBooking(true)} className="btn-primary py-1.5 text-xs">
+            + Add a booking
+          </button>
+          {(() => {
+            const waiting = bookings.filter((b) => b.status === SlotBookingStatus.PENDING_PAYMENT && b.studentId).length;
+            return waiting > 0 ? (
+              <button
+                type="button"
+                disabled={confirmingPaid}
+                onClick={async () => {
+                  setConfirmingPaid(true);
+                  try {
+                    const n = await confirmPaidBookings(bookings, month, profile.id);
+                    toast.success(n ? `${n} paid booking${n === 1 ? '' : 's'} confirmed` : 'None of them has a paid fee for this month yet');
+                    await load();
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : 'Could not confirm');
+                  } finally {
+                    setConfirmingPaid(false);
+                  }
+                }}
+                className="btn-secondary py-1.5 text-xs"
+              >
+                {confirmingPaid ? 'Checking…' : `Confirm the paid ones (${waiting} pending payment)`}
+              </button>
+            ) : null;
+          })()}
+        </div>
+      )}
+
+      {showAddBooking && (
+        <AddSlotBookingDialog
+          ruiaCentreId={centres.find((c) => c.centreCode === 'RUI')?.id ?? null}
+          month={month}
+          onClose={() => setShowAddBooking(false)}
+          onAdded={async () => { setShowAddBooking(false); await load(); }}
+        />
       )}
 
       {showConfigEditor && (

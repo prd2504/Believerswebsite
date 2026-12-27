@@ -30,7 +30,7 @@ import {
   isBookingWindowOpen, getSlotPlanDays,
   BillingCycle, QUARTERLY_LAUNCH_MONTH, CYCLE_MONTHS,
   cycleAmountPaise, cycleSavingPaise, formatCoverage, monthRank, coveredMonths,
-  activeFeeNotices, istNow,
+  activeFeeNotices, istNow, hasRealPhone, isFeeExemptCentre,
   FEE_LINK_PARAM, isFeeLinkToken, suggestFeeMonth, upiPayUrl as buildUpiPayUrl,
   type SlotPlanType, type SlotBookingDocument,
 } from '@bba/shared';
@@ -255,6 +255,7 @@ export default function FeesPortal() {
   // Form — plan selection
   const [month, setMonth] = useState(persisted.month ?? getDefaultMonth());
   const [payerEmail, setPayerEmail] = useState(persisted.payerEmail ?? '');
+  const [payerPhone, setPayerPhone] = useState<string>(persisted.payerPhone ?? '');
   const [selectedPlanType, setSelectedPlanType] = useState<string | null>(persisted.selectedPlanType ?? null); // Ruia
   const [selectedFreqDays, setSelectedFreqDays] = useState<number | null>(persisted.selectedFreqDays ?? null); // other centres
   const [manualAmount, setManualAmount] = useState(persisted.manualAmount ?? '');
@@ -335,13 +336,13 @@ export default function FeesPortal() {
   useEffect(() => {
     try {
       sessionStorage.setItem(PERSIST_KEY, JSON.stringify({
-        step, selectedCentre, selectedStudent, month, payerEmail,
+        step, selectedCentre, selectedStudent, month, payerEmail, payerPhone,
         selectedPlanType, selectedFreqDays, manualAmount, useManualAmount,
         method, selectedCoach, selectedTimeSlot, slotPhone, selectedDays,
         billingCycle, linkToken, maskedEmail, paidUpThrough, payPhase, intentId,
       }));
     } catch { /* private mode / quota — non-fatal */ }
-  }, [step, selectedCentre, selectedStudent, month, payerEmail,
+  }, [step, selectedCentre, selectedStudent, month, payerEmail, payerPhone,
       selectedPlanType, selectedFreqDays, manualAmount, useManualAmount,
       method, selectedCoach, selectedTimeSlot, slotPhone, selectedDays, billingCycle,
       linkToken, maskedEmail, paidUpThrough, payPhase, intentId]);
@@ -468,6 +469,7 @@ export default function FeesPortal() {
     setMaskedEmail(null);
     setPaidUpThrough(null);
     setLinkToken(null);
+    setPayerPhone('');
     setPayPhase('choose');
     setIntentId(null);
     setStep('form');
@@ -514,7 +516,7 @@ export default function FeesPortal() {
     // Straight to Pay when nothing is left to decide: a known plan with a
     // price and somewhere to send the receipt. Ruia always needs its slot.
     const plan = view.student.frequencyPlans.find((x) => x.daysPerWeek === view.student.daysPerWeek);
-    const ready = !ruia && !!plan && plan.monthlyFeePaise > 0 && !!view.maskedEmail;
+    const ready = !ruia && !!plan && plan.monthlyFeePaise > 0 && !!view.maskedEmail && !view.student.needsPhone;
     setStep(ready ? 'payment' : 'form');
     rememberPayer({ token, name: view.student.name, centreName: view.centre.name });
     setRecentPayers(loadRecentPayers());
@@ -673,6 +675,7 @@ export default function FeesPortal() {
         billingCycle: effectiveCycle,
         intentId,
         payerUnsure: opts.payerUnsure || undefined,
+        payerPhone: needsContact && payerPhoneOk ? payerPhone : undefined,
         slotRequest: isRuia && selectedPlanType ? {
           planType: selectedPlanType, timeSlot: selectedTimeSlot ?? '', selectedDays, phone: slotPhone,
         } : undefined,
@@ -740,6 +743,7 @@ export default function FeesPortal() {
     setRegName(''); setRegPhone(''); setRegEmail(''); setRegisterError(''); setExistingPlayers([]);
     setMonth(getDefaultMonth());
     setPayerEmail('');
+    setPayerPhone('');
     setSelectedPlanType(null);
     setSelectedFreqDays(null);
     setManualAmount('');
@@ -779,7 +783,12 @@ export default function FeesPortal() {
   const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payerEmail.trim());
   // An email already on file means the receipt has somewhere to go — the
   // field becomes optional instead of one more thing to type.
-  const emailOnFile = !!(maskedEmail || selectedStudent?.hasEmail);
+  // No usable mobile on file (missing, or a placeholder like 99999 99999):
+  // ask for a mobile number and an email before payment. Bandra fees are paid
+  // to the gymkhana, so nobody there pays on this page.
+  const needsContact = !!selectedStudent?.needsPhone && !isFeeExemptCentre(selectedCentre?.centreCode);
+  const payerPhoneOk = /^[6-9]\d{9}$/.test(payerPhone) && hasRealPhone(payerPhone);
+  const emailOnFile = !!(maskedEmail || selectedStudent?.hasEmail) && !needsContact;
   const emailOk = emailValid || (emailOnFile && !payerEmail.trim());
   // Cash at these centres is recorded by the coach from the register, so a
   // parent paying cash has nothing to fill in. Ruia keeps the form: its slot
@@ -793,6 +802,7 @@ export default function FeesPortal() {
 
   const canContinueForm =
     emailOk &&
+    (!needsContact || payerPhoneOk) &&
     !cashByCoach &&
     cashCoachSatisfied &&
     (isRuia
@@ -1174,6 +1184,25 @@ export default function FeesPortal() {
                 </p>
               )}
             </div>
+
+            {needsContact && (
+              <div className="rounded-xl border border-amber-400/40 bg-amber-400/10 p-4">
+                <p className="text-sm font-semibold text-white">We don&apos;t have a mobile number for {selectedStudent.name}</p>
+                <p className="mt-1 text-xs text-amber-100/90">Please add the parent&apos;s mobile number and email below, so we can reach you about fees and classes.</p>
+                <label className="mt-3 mb-1.5 block text-sm font-medium text-gray-300">
+                  Mobile number <span className="text-brand-primary">*</span>
+                </label>
+                <input type="tel" inputMode="numeric" placeholder="10-digit mobile number" value={payerPhone}
+                  onChange={(e) => setPayerPhone(e.target.value.replace(/\D/g, '').slice(-10))}
+                  className={cn(
+                    'w-full rounded-xl border bg-gray-800 px-4 py-3 text-white placeholder-gray-500 focus:outline-none',
+                    payerPhone.length === 10 && !payerPhoneOk ? 'border-red-500/60' : 'border-gray-700 focus:border-brand-primary',
+                  )} />
+                {payerPhone.length === 10 && !payerPhoneOk && (
+                  <p className="mt-1 text-xs text-red-400">Please enter a real mobile number.</p>
+                )}
+              </div>
+            )}
 
             {/* Email — invoice receipt goes here. Optional when one is on file. */}
             {emailOnFile && !payerEmail.trim() ? (

@@ -15,11 +15,12 @@ import {
   type DocumentData,
   type Timestamp,
 } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { auth, db } from '@/lib/firebase';
 import {
   COLLECTIONS,
   SlotBookingStatus,
   DEFAULT_SLOT_CONFIG,
+  paymentCoversMonth,
   type SlotBookingDocument,
   type SlotBookingConfig,
   type SlotBookingContact,
@@ -423,4 +424,52 @@ export async function setBookingOpenAt(centreId: string, month: string, openAtIs
     { centreId, openAtByMonth: { [month]: openAtIso }, updatedAt: serverTimestamp(), updatedBy: adminUid },
     { merge: true },
   );
+}
+
+/** Office: seat a student directly (fee carried forward, cash, a lost booking). */
+export async function adminCreateBooking(input: {
+  studentId: string;
+  planType: string;
+  timeSlot: string;
+  selectedDays: number[];
+  months: string[];
+  note?: string;
+}): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Signed out. Reload and sign in again.');
+  const res = await fetch(`${FUNCTIONS_BASE}/adminCreateSlotBooking`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await user.getIdToken()}` },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) throw new Error(data?.error || `Could not add the booking (HTTP ${res.status})`);
+  return data.bookingId as string;
+}
+
+/**
+ * Confirm "Pending payment" bookings whose student has a PAID fee covering
+ * the month — fees-page bookings made before auto-confirm existed.
+ * Returns how many were confirmed.
+ */
+export async function confirmPaidBookings(
+  bookings: SlotBookingDocument[],
+  month: string,
+  adminUid: string,
+): Promise<number> {
+  const waiting = bookings.filter((b) => b.status === 'PENDING_PAYMENT' && b.studentId);
+  let done = 0;
+  for (const b of waiting) {
+    const pays = await getDocs(query(collection(db, 'payments'), where('studentId', '==', b.studentId)));
+    const paid = pays.docs.some((d) => {
+      const p = d.data();
+      return p.status === 'PAID' && paymentCoversMonth({ month: p.month, coverageMonths: p.coverageMonths ?? null, coverageEndMonth: p.coverageEndMonth ?? null }, month);
+    });
+    if (!paid) continue;
+    await updateDoc(doc(db, COL, b.id), {
+      status: 'CONFIRMED', verifiedBy: adminUid, verifiedAt: new Date().toISOString(), updatedAt: serverTimestamp(),
+    });
+    done++;
+  }
+  return done;
 }

@@ -16,7 +16,7 @@ import { logger } from 'firebase-functions';
 import { db } from '../admin.js';
 import { checkRateLimit } from './rateLimiter.js';
 import { requireAdminLike } from '../http/requireAdmin.js';
-import { feeLinkUrl, isFeeLinkToken } from '@bba/shared';
+import { feeLinkUrl, hasRealPhone, isFeeLinkToken } from '@bba/shared';
 
 const REGION = 'asia-south1';
 
@@ -77,6 +77,8 @@ export async function enrichStudentForFees(s: { id: string; [k: string]: any }) 
     daysPerWeek,
     frequencyPlans,
     hasEmail: !!s.email,
+    /** No usable mobile on file (missing, or a placeholder like 99999 99999). */
+    needsPhone: !hasRealPhone(s.phone as string | null),
   };
 }
 

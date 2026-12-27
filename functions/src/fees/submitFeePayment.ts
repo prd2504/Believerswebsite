@@ -19,6 +19,7 @@ import {
   RUIA_CENTRE_CODE,
   feeHoldNote,
   isFeeScreenshotUrl,
+  hasRealPhone,
   publicPaymentVerdict,
   type BillingCycle,
   type FeeHoldReason,
@@ -209,6 +210,14 @@ export const submitFeePayment = onRequest(
       let externalStudentId = student.externalStudentId;
       if (!externalStudentId) {
         externalStudentId = await assignExternalStudentId(centreId, input.centreCode, student.id);
+      }
+
+      // No usable mobile on file (missing, or a placeholder like 99999 99999):
+      // the payer must give one, with an email, so the academy can reach them.
+      const studentPhoneMissing = !hasRealPhone(student.phone);
+      if (!isSheets && studentPhoneMissing && (!input.payerPhone || !hasRealPhone(input.payerPhone) || !input.email)) {
+        res.status(400).json({ ok: false, error: 'Please add your mobile number and email so we can reach you about fees and classes.' });
+        return;
       }
 
       // The payer's email goes on the payment, not straight onto the student:
@@ -404,6 +413,7 @@ export const submitFeePayment = onRequest(
         externalInvoiceNo,
         screenshotUrl: input.screenshotUrl ?? null,
         payerEmail: input.email ?? null,
+        payerPhone: input.payerPhone ?? null,
         slotRequest: input.slotRequest ?? null,
         coachName: input.coachName ?? null,
         // Carried through so the onFeePaymentCreated trigger can auto-enrol a
@@ -420,11 +430,16 @@ export const submitFeePayment = onRequest(
 
       // A paid payment fills a missing student email (never overwrites one).
       // Held payments wait for an admin's Mark Paid (see onFeePaymentCreated).
-      if (input.email && !student.email && !needsVerification) {
-        await db.collection('students').doc(student.id)
-          .update({ email: input.email, updatedAt: new Date().toISOString() })
-          .catch((e) => logger.warn('[submitFeePayment] could not save payer email', { error: e?.message }));
-        student.email = input.email;
+      if (!needsVerification) {
+        const patch: Record<string, string> = {};
+        if (input.email && !student.email) patch.email = input.email;
+        if (input.payerPhone && studentPhoneMissing) patch.phone = `+91${input.payerPhone}`;
+        if (Object.keys(patch).length) {
+          await db.collection('students').doc(student.id)
+            .update({ ...patch, updatedAt: new Date().toISOString() })
+            .catch((e) => logger.warn('[submitFeePayment] could not save payer contact', { error: e?.message }));
+          if (patch.email) student.email = patch.email;
+        }
       }
 
       logger.info('[submitFeePayment] created', {

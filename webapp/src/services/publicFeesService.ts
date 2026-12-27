@@ -57,6 +57,8 @@ export interface StudentSearchResult {
   frequencyPlans: Array<{ daysPerWeek: number; monthlyFeePaise: number }>;
   /** An email is on file, so the receipt has somewhere to go without asking. */
   hasEmail?: boolean;
+  /** No usable mobile on file — the page asks for one, with an email. */
+  needsPhone?: boolean;
 }
 
 export interface RegisterStudentResult {
@@ -159,6 +161,8 @@ export async function submitFeePayment(input: {
   intentId?: string | null;
   /** Money debited but the UPI app said failed/pending — held for an admin to check. */
   payerUnsure?: boolean;
+  /** The payer's mobile, when the student has none on file. */
+  payerPhone?: string;
   /** Ruia: the seat asked for, kept on the payment in case the booking fails. */
   slotRequest?: { planType: string; timeSlot: string; selectedDays: number[]; phone: string };
 }): Promise<FeeSubmissionResult> {

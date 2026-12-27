@@ -23,7 +23,8 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { db } from '../admin.js';
 import { config } from '../config.js';
 import { checkRateLimit } from '../fees/rateLimiter.js';
-import { bookingCoverMonths, isBookingWindowOpen, SLOT_PLANS } from '@bba/shared';
+import { requireAdminLike } from '../http/requireAdmin.js';
+import { bookingCoverMonths, isBookingWindowOpen, paymentCoversMonth, SLOT_PLANS, RUIA_SLOT_BOOKING_CENTRE_ID as RUIA_SLOT_CENTRE } from '@bba/shared';
 
 const REGION = 'asia-south1';
 
@@ -94,9 +95,15 @@ async function evaluateBooking(a: BookingAsk): Promise<BookingVerdict> {
     }
   }
 
-  const sameMonth = await db.collection('slotBookings')
-    .where('centreId', '==', a.centreId).where('month', '==', a.month).get();
-  const live = sameMonth.docs.filter((d) => !DEAD_STATUSES.has(String(d.data().status ?? '')));
+  // Bookings made for this month, plus earlier ones carried into it (a
+  // 3-month plan, or a fee credit) — both hold a seat this month.
+  const [byMonth, byCover] = await Promise.all([
+    db.collection('slotBookings').where('centreId', '==', a.centreId).where('month', '==', a.month).get(),
+    db.collection('slotBookings').where('centreId', '==', a.centreId).where('coversMonths', 'array-contains', a.month).get(),
+  ]);
+  const seen = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+  [...byMonth.docs, ...byCover.docs].forEach((d) => seen.set(d.id, d));
+  const live = Array.from(seen.values()).filter((d) => !DEAD_STATUSES.has(String(d.data().status ?? '')));
 
   // The same player booking the same plan again (a second tap, a retry). A
   // sibling on the same parent phone is a different student, not a duplicate.
@@ -213,6 +220,19 @@ export const createSlotBooking = onRequest(
       if (v.kind === 'duplicate') { res.status(200).json({ ok: true, bookingId: v.bookingId, duplicate: true }); return; }
       const { overCapacity, taken, cap } = v;
 
+      // Already paid for this month (the fees page records the payment just
+      // before the booking): confirm the seat now, so it reaches the coach's
+      // register without anyone having to approve it by hand.
+      let paidFor = false;
+      if (b.studentId) {
+        const pays = await db.collection('payments').where('studentId', '==', String(b.studentId)).get();
+        paidFor = pays.docs.some((d) => {
+          const p = d.data();
+          return p.status === 'PAID' && paymentCoversMonth(
+            { month: String(p.month), coverageMonths: p.coverageMonths ?? null, coverageEndMonth: p.coverageEndMonth ?? null }, month);
+        });
+      }
+
       const now = new Date().toISOString();
       const coversMonths = covers;
 
@@ -232,11 +252,11 @@ export const createSlotBooking = onRequest(
         timeSlot: String(b.timeSlot ?? ''),
         selectedDays: Array.isArray(b.selectedDays) ? b.selectedDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6).slice(0, 7) : [],
         amountPaise: Number(b.amountPaise) || 0,
-        status: 'PENDING_PAYMENT',
+        status: paidFor ? 'CONFIRMED' : 'PENDING_PAYMENT',
         ...(overCapacity ? { overCapacity: true, overCapacityNote: `Slot already had ${taken} of ${cap} seats when booked` } : {}),
         upiTransactionId: null,
-        verifiedBy: null,
-        verifiedAt: null,
+        verifiedBy: paidFor ? 'auto: fee paid' : null,
+        verifiedAt: paidFor ? now : null,
         rejectionReason: null,
         createdAt: now,
         updatedAt: now,
@@ -318,6 +338,95 @@ export const backfillSlotBookingContacts = onRequest(
     } catch (err: any) {
       logger.error('[backfillSlotBookingContacts] failed', { err });
       res.status(500).json({ ok: false, error: err?.message ?? 'Internal error' });
+    }
+  },
+);
+
+/**
+ * Office: put a student in a slot directly (POST, admin or manager signed in).
+ *
+ *   { studentId, planType, timeSlot, selectedDays: number[], months: ['2027-01'], note? }
+ *
+ * For seats the fees page can't make: a fee carried forward, a cash payer,
+ * a booking lost after payment. Created CONFIRMED (so it reaches the coach's
+ * register at once) with no amount, since no new fee is charged here. The
+ * opening time does not apply; a seat the same student already holds for one
+ * of those months with the same plan is reported, not duplicated.
+ */
+export const adminCreateSlotBooking = onRequest(
+  { region: REGION, cors: true, timeoutSeconds: 30 },
+  async (req, res): Promise<void> => {
+    if (req.method !== 'POST') { res.status(405).json({ ok: false }); return; }
+    const caller = await requireAdminLike(req, res);
+    if (!caller) return;
+    const b = req.body ?? {};
+    const studentId = String(b.studentId ?? '');
+    const plan = SLOT_PLANS.find((p) => p.planType === b.planType);
+    const timeSlot = String(b.timeSlot ?? '');
+    const months: string[] = Array.isArray(b.months) ? b.months.map(String).filter((m: string) => /^20\d{2}-(0[1-9]|1[0-2])$/.test(m)) : [];
+    if (!studentId || !plan || !months.length || months.length > 3) {
+      res.status(400).json({ ok: false, error: 'Student, plan and month are required' });
+      return;
+    }
+    if (!plan.timeSlots.includes(timeSlot)) {
+      res.status(400).json({ ok: false, error: 'That time slot is not part of this plan' });
+      return;
+    }
+    try {
+      const sSnap = await db.collection('students').doc(studentId).get();
+      if (!sSnap.exists) { res.status(404).json({ ok: false, error: 'Student not found' }); return; }
+      const student = sSnap.data()!;
+
+      const existing = await db.collection('slotBookings').where('studentId', '==', studentId).get();
+      const clash = existing.docs.find((d) => {
+        const x = d.data();
+        if (DEAD_STATUSES.has(String(x.status ?? '')) || x.planType !== plan.planType) return false;
+        const covers: string[] = Array.isArray(x.coversMonths) && x.coversMonths.length ? x.coversMonths : [String(x.month)];
+        return covers.some((m) => months.includes(m));
+      });
+      if (clash) {
+        const x = clash.data();
+        res.status(409).json({
+          ok: false,
+          error: `${student.name} already has this plan for ${months.join(', ')} (${x.timeSlot || 'no slot'}, ${String(x.status).toLowerCase().replace('_', ' ')}). Edit that booking instead.`,
+          bookingId: clash.id,
+        });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const ref = db.collection('slotBookings').doc();
+      const batch = db.batch();
+      batch.set(ref, {
+        centreId: RUIA_SLOT_CENTRE,
+        month: months[0],
+        coversMonths: months,
+        participantName: String(student.name ?? ''),
+        studentId,
+        planType: plan.planType,
+        timeSlot,
+        selectedDays: Array.isArray(b.selectedDays) ? b.selectedDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6).slice(0, 7) : [],
+        amountPaise: 0,
+        status: 'CONFIRMED',
+        upiTransactionId: null,
+        verifiedBy: caller.uid ?? 'admin',
+        verifiedAt: now,
+        rejectionReason: null,
+        adminNote: String(b.note ?? '').slice(0, 200) || 'Added by the office',
+        createdAt: now,
+        updatedAt: now,
+      });
+      batch.set(ref.collection('private').doc('contact'), {
+        participantPhone: normPhone(student.phone),
+        participantEmail: (student.email as string) ?? null,
+        createdAt: now,
+      });
+      await batch.commit();
+      logger.info('[adminCreateSlotBooking] created', { bookingId: ref.id, studentId, months, by: caller.uid });
+      res.status(201).json({ ok: true, bookingId: ref.id });
+    } catch (err: any) {
+      logger.error('[adminCreateSlotBooking] failed', { err });
+      res.status(500).json({ ok: false, error: err?.message ?? 'Could not create the booking' });
     }
   },
 );

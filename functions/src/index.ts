@@ -95,6 +95,7 @@ export {
   checkSlotBookingDuplicate,
   createSlotBooking,
   backfillSlotBookingContacts,
+  adminCreateSlotBooking,
 } from './slots/slotBookingApi.js';
 
 // --- Court booking reads + writes (courtBookings is admin-read, so the public

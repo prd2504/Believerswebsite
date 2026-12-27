@@ -118,7 +118,11 @@ export async function runFeeCredit(opts: {
     const bookSnap = await db.collection('slotBookings').where('centreId', '==', RUIA_SLOT_BOOKING_CENTRE_ID).get();
     bookSnap.docs.forEach((d) => {
       const b = d.data();
-      if (!LIVE_BOOKING.has(String(b.status ?? ''))) return;
+      // A fees-page booking stays PENDING_PAYMENT until confirmed; for a
+      // student whose fee is PAID (and credited here) it is a real seat, so
+      // it is extended and confirmed too rather than silently left behind.
+      const unconfirmedButPaid = b.status === 'PENDING_PAYMENT' && !!b.studentId && creditedStudents.has(String(b.studentId));
+      if (!LIVE_BOOKING.has(String(b.status ?? '')) && !unconfirmedButPaid) return;
       const covers: string[] = Array.isArray(b.coversMonths) && b.coversMonths.length ? [...b.coversMonths] : [String(b.month)];
       if (!covers.includes(month)) return;
       if (target && !(b.studentId && target.has(b.studentId))) return;
@@ -139,6 +143,7 @@ export async function runFeeCredit(opts: {
       writer?.update(d.ref, {
         coversMonths: next,
         creditsApplied: FieldValue.arrayUnion(key),
+        ...(unconfirmedButPaid ? { status: 'CONFIRMED', verifiedBy: 'auto: fee paid (credit)', verifiedAt: now } : {}),
         updatedAt: FieldValue.serverTimestamp(),
       });
     });

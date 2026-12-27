@@ -158,3 +158,17 @@ describe('slot booking months (server check)', () => {
     expect(covers.every((m) => isBookingWindowOpen(cfg, new Date('2026-12-27T18:31:00+05:30'), m))).toBe(true);
   });
 });
+
+describe('real phone numbers', () => {
+  it('spots missing numbers and placeholders', async () => {
+    const { hasRealPhone } = await import('@bba/shared');
+    expect(hasRealPhone('9820012345')).toBe(true);
+    expect(hasRealPhone('+91 98200 12345')).toBe(true);
+    expect(hasRealPhone('99999 99999')).toBe(false);
+    expect(hasRealPhone('9999999999')).toBe(false);
+    expect(hasRealPhone('9876543210')).toBe(false);
+    expect(hasRealPhone('12345')).toBe(false);
+    expect(hasRealPhone('')).toBe(false);
+    expect(hasRealPhone(null)).toBe(false);
+  });
+});
