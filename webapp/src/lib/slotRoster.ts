@@ -7,7 +7,7 @@
  * pages would quietly drift out of sync.
  */
 
-import { SlotBookingStatus, isTueThuSlot, type SlotBookingDocument } from '@bba/shared';
+import { SlotBookingStatus, bookingDays, isTueThuSlot, type SlotBookingDocument } from '@bba/shared';
 
 /** Paid-or-confirmed — a booking still awaiting payment hasn't committed to a day yet. */
 export const ROSTER_STATUSES: ReadonlySet<string> = new Set([
@@ -50,8 +50,10 @@ export interface DayRoster {
 /** Build the roster for one weekday from a month's worth of bookings. */
 export function buildDayRoster(bookings: SlotBookingDocument[], day: number): DayRoster {
   const eligible = bookings.filter((b) => ROSTER_STATUSES.has(b.status));
-  const unassigned = eligible.filter((b) => !b.selectedDays || b.selectedDays.length === 0);
-  const forDay = eligible.filter((b) => b.selectedDays?.includes(day));
+  // Fixed-day plans (3 days = Mon/Wed/Fri, Games Day = Sat) often carry no
+  // saved days: they attend their plan's days.
+  const unassigned = eligible.filter((b) => bookingDays(b).length === 0);
+  const forDay = eligible.filter((b) => bookingDays(b).includes(day));
 
   const map = new Map<string, SlotBookingDocument[]>();
   forDay.forEach((b) => {

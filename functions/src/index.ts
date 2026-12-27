@@ -48,6 +48,7 @@ export { backfillEnrollments } from './fees/backfillEnrollments.js';
 // --- Fee invoice email (on payment marked PAID with paymentSource) -----------------------
 export { onFeePaymentCreated } from './fees/onFeePaymentCreated.js';
 export { heldPaymentSheetCatchup } from './fees/heldPaymentCatchup.js';
+export { ruiaPaidBookingCatchup } from './slots/ensurePaidBooking.js';
 // Keeps the sheet's rows in step with later edits, refunds, waivers and deletes.
 export { onPaymentSheetMirror } from './fees/onPaymentSheetMirror.js';
 

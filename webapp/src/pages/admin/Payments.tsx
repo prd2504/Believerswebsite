@@ -91,6 +91,7 @@ import {
   RUIA_SLOT_BOOKING_CENTRE_ID,
   slotDayCounts,
   DAY_SHORT,
+  bookingDays,
   QUARTERLY_LAUNCH_MONTH,
   monthRank,
   paymentCoverage,
@@ -469,7 +470,7 @@ function SlotBookingsTab({ centres, profile }: { centres: CentreDocument[]; prof
   // Same across every day (a booking either has selectedDays captured or it
   // doesn't) — computed once rather than reading it off day 1's group.
   const unassignedRoster = useMemo(
-    () => bookings.filter((b) => ROSTER_STATUSES.has(b.status) && (!b.selectedDays || b.selectedDays.length === 0)),
+    () => bookings.filter((b) => ROSTER_STATUSES.has(b.status) && bookingDays(b).length === 0),
     [bookings],
   );
 

@@ -4,6 +4,7 @@ import { db, FieldValue } from '../admin.js';
 import { buildInvoiceHtml } from './invoiceEmailTemplate.js';
 import { buildWelcomeHtml } from './welcomeEmailTemplate.js';
 import { syncPublicFeePayment, logAdminEvent, mirrorPaymentChange } from './sheetsSync.js';
+import { ensureBookingForPayment } from '../slots/ensurePaidBooking.js';
 import { sendMail } from './mailer.js';
 import { ensurePassToken } from '../passes/gatePassApi.js';
 import { GATE_PASS_CENTRE_CODE, GATE_PASS_LAUNCH_MONTH, isFeeExemptCentre, RUIA_CENTRE_CODE, coveredMonths, hasRealPhone } from '@bba/shared';
@@ -203,9 +204,14 @@ export const onFeePaymentCreated = onDocumentWritten(
     // Cash recorded from the register by a coach or the manager gets the same receipt.
     if (!['PUBLIC_FEES_PAGE', 'ADMIN_MANUAL', 'COACH_CASH'].includes(String(after.paymentSource))) return;
     // Held for checking: rows go to the sheet now, marked pending.
-    if (after.status === 'PENDING' && after.needsVerification && !after.heldSheetSyncedAt) {
-      await syncHeldPayment(event.params.paymentId).catch((e) =>
-        logger.warn('[onFeePaymentCreated] held payment sheet sync failed', { error: (e as Error)?.message }));
+    if (after.status === 'PENDING' && after.needsVerification) {
+      // Held for checking: the seat still goes on the roster (marked pending).
+      await ensureBookingForPayment(event.params.paymentId, after).catch((e) =>
+        logger.warn('[onFeePaymentCreated] held payment booking failed', { error: (e as Error)?.message }));
+      if (!after.heldSheetSyncedAt) {
+        await syncHeldPayment(event.params.paymentId).catch((e) =>
+          logger.warn('[onFeePaymentCreated] held payment sheet sync failed', { error: (e as Error)?.message }));
+      }
       return;
     }
     if (after.status !== 'PAID') return;
@@ -294,26 +300,20 @@ export const onFeePaymentCreated = onDocumentWritten(
       }
     }
 
-    // ── Ruia: confirm the seat this payment pays for ──
-    // A fees-page booking starts PENDING_PAYMENT; once its fee is PAID it is
-    // a real seat and must reach the coach's register without a manual step.
+    // ── Ruia: the seat this payment pays for ──
+    // Confirms the booking the fees page made, or books it from what the
+    // parent picked (slotRequest) if the page couldn't. Waits a moment for a
+    // fresh fees-page payment so the page's own booking usually lands first.
     if (centreCode === RUIA_CENTRE_CODE) {
       try {
-        const paidMonths = coveredMonths(String(after.month), Number(after.coverageMonths) || 1);
-        const bookings = await db.collection('slotBookings').where('studentId', '==', studentId).get();
-        const nowIso0 = new Date().toISOString();
-        await Promise.all(bookings.docs
-          .filter((d) => {
-            const b = d.data();
-            const covers: string[] = Array.isArray(b.coversMonths) && b.coversMonths.length ? b.coversMonths : [String(b.month)];
-            return b.status === 'PENDING_PAYMENT' && covers.some((m) => paidMonths.includes(m));
-          })
-          .map((d) => d.ref.update({
-            status: 'CONFIRMED', paymentId: event.params.paymentId,
-            verifiedBy: 'auto: fee paid', verifiedAt: nowIso0, updatedAt: nowIso0,
-          })));
+        const ageMs = Date.now() - Date.parse(String(after.createdAt ?? ''));
+        if (after.paymentSource === 'PUBLIC_FEES_PAGE' && ageMs < 20_000) {
+          await new Promise((r) => setTimeout(r, 20_000 - Math.max(0, ageMs)));
+        }
+        const fresh = (await paymentRef.get()).data() ?? after;
+        await ensureBookingForPayment(event.params.paymentId, fresh);
       } catch (e: any) {
-        logger.warn('[onFeePaymentCreated] could not confirm the Ruia booking', { studentId, error: e?.message });
+        logger.warn('[onFeePaymentCreated] could not book or confirm the Ruia seat', { studentId, error: e?.message });
       }
     }
 

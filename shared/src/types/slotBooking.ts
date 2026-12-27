@@ -437,7 +437,8 @@ export function resolveBookingBatchIds(booking: BookingLike, batches: BatchLike[
  */
 export function bookingDaysForBatch(booking: BookingLike, batch: BatchLike): number[] {
   const offered = new Set(batch.offeredDays);
-  const days = booking.selectedDays.filter((d) => offered.has(d));
+  // Fixed-day plans (3 days = Mon/Wed/Fri) may carry no saved days.
+  const days = bookingDays(booking).filter((d) => offered.has(d));
   // Games Day bookings often carry no explicit days — the plan IS Saturday.
   if (days.length === 0 && SLOT_PLANS_WITH_SATURDAY.has(booking.planType) && offered.has(6)) {
     return [6];
@@ -487,11 +488,14 @@ export function slotRunDays(slot: string): number[] {
 
 interface SeatBooking { planType: string; timeSlot?: string | null; selectedDays?: number[] | null }
 
-/** The days a booking attends: what was chosen, or the plan's days when it has no choice (or none was saved). */
+/** The days a booking attends: what was chosen, or the plan's fixed days. */
 export function bookingDays(b: SeatBooking): number[] {
   const chosen = (b.selectedDays ?? []).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);
   if (chosen.length) return chosen;
-  return getSlotPlanDays(b.planType as SlotPlanType).choices;
+  // A plan with no choice (3 days = Mon/Wed/Fri, Games Day = Sat) attends its
+  // fixed days. A plan with a choice and none saved: unknown, counted nowhere.
+  const pd = getSlotPlanDays(b.planType as SlotPlanType);
+  return pd.fixed ? pd.choices : [];
 }
 
 /** Whether a booking sits in this slot at all (same rule as the fees page). */

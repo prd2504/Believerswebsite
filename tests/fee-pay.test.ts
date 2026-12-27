@@ -190,3 +190,13 @@ describe('Ruia seats per batch per day', () => {
     expect(fullDaysFor(bookings, '08:00-09:00', [1, 3], 8)).toEqual([]);
   });
 });
+
+describe('Ruia roster days', () => {
+  it('puts fixed-day plans on their days even with no saved days', async () => {
+    const { bookingDays } = await import('@bba/shared');
+    expect(bookingDays({ planType: 'THREE_DAY', selectedDays: [] })).toEqual([1, 3, 5]);
+    expect(bookingDays({ planType: 'GAMES_DAY', selectedDays: [] })).toEqual([6]);
+    expect(bookingDays({ planType: 'TWO_DAY', selectedDays: [] })).toEqual([]);
+    expect(bookingDays({ planType: 'TWO_DAY', selectedDays: [1, 3] })).toEqual([1, 3]);
+  });
+});
