@@ -16,10 +16,25 @@ import { logger } from 'firebase-functions';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { db } from '../admin.js';
 import {
-  coveredMonths, paymentCoverage, paymentCoversMonth, RUIA_SLOT_BOOKING_CENTRE_ID, SLOT_PLANS,
+  paymentCoverage, paymentCoversMonth, RUIA_SLOT_BOOKING_CENTRE_ID, SLOT_PLANS,
 } from '@bba/shared';
 
 const DEAD = new Set(['REJECTED', 'EXPIRED']);
+
+function istMonth(): string {
+  return new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 7);
+}
+function monthsBetween(start: string, end: string): string[] {
+  const out: string[] = [];
+  let [y, m] = start.split('-').map(Number);
+  while (out.length < 24) {
+    const k = `${y}-${String(m).padStart(2, '0')}`;
+    if (k > end) break;
+    out.push(k);
+    m++; if (m > 12) { m = 1; y++; }
+  }
+  return out;
+}
 const RUIA_CODE = 'RUI';
 
 function bookingMonths(x: FirebaseFirestore.DocumentData): string[] {
@@ -37,7 +52,12 @@ export async function ensureBookingForPayment(
   const centre = p.centreId ? (await db.doc(`centres/${p.centreId}`).get()).data() : null;
   if (String(centre?.centreCode ?? '') !== RUIA_CODE) return 'skipped';
 
-  const months = coveredMonths(String(p.month), paymentCoverage(p as any).months);
+  // Months this fee pays for, credits included, from this month on (no seats
+  // are made for months already over), at most three.
+  const cov = paymentCoverage(p as any);
+  const thisMonth = istMonth();
+  const months = monthsBetween(cov.start < thisMonth ? thisMonth : cov.start, cov.end).slice(0, 3);
+  if (!months.length) return 'skipped';
   const existing = await db.collection('slotBookings').where('studentId', '==', String(p.studentId)).get();
   const live = existing.docs.filter((d) => {
     const x = d.data();
@@ -45,32 +65,47 @@ export async function ensureBookingForPayment(
       && bookingMonths(x).some((m) => months.includes(m));
   });
 
-  if (live.length) {
-    let confirmed = 0;
-    for (const d of live) {
-      const st = String(d.data().status);
-      const target = paid ? 'CONFIRMED' : 'PENDING_VERIFICATION';
-      if (st === 'CONFIRMED' || st === target) continue;
-      if (st !== 'PENDING_PAYMENT' && !(paid && st === 'PENDING_VERIFICATION')) continue;
-      await d.ref.update({
-        status: target, paymentId,
-        ...(paid ? { verifiedBy: 'auto: fee paid', verifiedAt: new Date().toISOString() } : {}),
-        updatedAt: new Date().toISOString(),
-      });
-      confirmed++;
-    }
-    return confirmed ? 'confirmed' : 'exists';
+  let confirmed = 0;
+  for (const d of live) {
+    const st = String(d.data().status);
+    const target = paid ? 'CONFIRMED' : 'PENDING_VERIFICATION';
+    if (st === 'CONFIRMED' || st === target) continue;
+    if (st !== 'PENDING_PAYMENT' && !(paid && st === 'PENDING_VERIFICATION')) continue;
+    await d.ref.update({
+      status: target, paymentId,
+      ...(paid ? { verifiedBy: 'auto: fee paid', verifiedAt: new Date().toISOString() } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    confirmed++;
   }
+  // Months already holding a seat are done; book only the rest.
+  const missing = months.filter((m) => !live.some((d) => bookingMonths(d.data()).includes(m)));
+  if (!missing.length) return confirmed ? 'confirmed' : 'exists';
+  months.splice(0, months.length, ...missing);
 
-  const req = p.slotRequest as { planType?: string; timeSlot?: string; selectedDays?: number[]; phone?: string } | null;
+  // What to book: what the parent picked on this payment, else their most
+  // recent earlier Ruia booking (a 3-month payer whose months were rolled
+  // over never picked a January slot; they keep the one they had).
+  let req = p.slotRequest as { planType?: string; timeSlot?: string; selectedDays?: number[]; phone?: string } | null;
+  let fromEarlier = false;
+  if (!req?.planType) {
+    const prev = existing.docs
+      .map((d) => d.data())
+      .filter((x) => x.centreId === RUIA_SLOT_BOOKING_CENTRE_ID && x.status !== 'REJECTED' && x.planType)
+      .sort((a, b) => String(b.month).localeCompare(String(a.month)))[0];
+    if (prev) {
+      req = { planType: prev.planType, timeSlot: prev.timeSlot, selectedDays: prev.selectedDays ?? [] };
+      fromEarlier = true;
+    }
+  }
   const plan = SLOT_PLANS.find((x) => x.planType === req?.planType);
-  if (!req || !plan) return 'skipped';             // nothing picked: the nightly email lists these
+  if (!req || !plan) return 'skipped';             // nothing known: Slot Bookings lists these for the office
   const timeSlot = plan.timeSlots.includes(String(req.timeSlot)) ? String(req.timeSlot) : plan.timeSlots[0];
 
   const student = (await db.doc(`students/${p.studentId}`).get()).data() ?? {};
   const now = new Date().toISOString();
   // Deterministic id: two runs (trigger + catch-up) can never make two seats.
-  const ref = db.collection('slotBookings').doc(`pay_${paymentId}`);
+  const ref = db.collection('slotBookings').doc(`pay_${paymentId}_${months[0]}`);
   try {
     await db.runTransaction(async (tx) => {
       const cur = await tx.get(ref);
@@ -91,7 +126,9 @@ export async function ensureBookingForPayment(
         verifiedBy: paid ? 'auto: fee paid' : null,
         verifiedAt: paid ? now : null,
         rejectionReason: null,
-        adminNote: 'Booked from the fee payment (the page could not book it)',
+        adminNote: fromEarlier
+          ? 'Paid ahead (3-month plan or rollover): seat copied from their earlier booking, check the slot'
+          : 'Booked from the fee payment (the page could not book it)',
         createdAt: String(p.createdAt ?? now),
         updatedAt: now,
       });
@@ -110,8 +147,9 @@ export async function ensureBookingForPayment(
 }
 
 /**
- * Every 30 minutes: catch any Ruia payment of the last 45 days without a
- * seat, and any pending booking whose fee has since been paid.
+ * Every 30 minutes: every paid Ruia fee still covering this month or later
+ * (and held ones from the last 45 days) gets its seat; pending bookings whose
+ * fee has since been paid are confirmed.
  */
 export const ruiaPaidBookingCatchup = onSchedule(
   { schedule: 'every 30 minutes', region: 'asia-south1', timeZone: 'Asia/Kolkata', timeoutSeconds: 300 },
@@ -121,7 +159,12 @@ export const ruiaPaidBookingCatchup = onSchedule(
     const since = new Date(Date.now() - 45 * 86400000).toISOString();
     // One equality filter (no composite index needed); the date is checked here.
     const all = await db.collection('payments').where('centreId', '==', ruia.docs[0].id).get();
-    const pays = { size: 0, docs: all.docs.filter((d) => String(d.data().createdAt ?? '') >= since) };
+    const thisMonth = istMonth();
+    const pays = { size: 0, docs: all.docs.filter((d) => {
+      const x = d.data();
+      if (x.status === 'PAID') return paymentCoverage(x as any).end >= thisMonth;
+      return String(x.createdAt ?? '') >= since;
+    }) };
     pays.size = pays.docs.length;
     const tally: Record<string, number> = {};
     for (const d of pays.docs) {

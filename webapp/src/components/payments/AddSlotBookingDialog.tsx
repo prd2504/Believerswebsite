@@ -17,9 +17,10 @@ const slotLabel = (s: string) => s.endsWith('-tt') ? '6 to 7 am (Tue/Thu)' : s.r
 const fmtMonth = (m: string) => new Date(`${m}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 const next = (m: string, n: number) => { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo - 1 + n, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 
-export function AddSlotBookingDialog({ ruiaCentreId, month, onClose, onAdded }: {
+export function AddSlotBookingDialog({ ruiaCentreId, month, onClose, onAdded, initialStudentId }: {
   ruiaCentreId: string | null;
   month: string;
+  initialStudentId?: string;
   onClose: () => void;
   onAdded: () => void;
 }) {
@@ -30,10 +31,15 @@ export function AddSlotBookingDialog({ ruiaCentreId, month, onClose, onAdded }: 
   const [timeSlot, setTimeSlot] = useState('');
   const [days, setDays] = useState<number[]>([]);
   const [count, setCount] = useState(1);
-  const [note, setNote] = useState('Fee carried forward');
+  const [note, setNote] = useState(initialStudentId ? 'Paid ahead (3-month plan or rollover)' : 'Fee carried forward');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => { getAllStudents().then(setStudents).catch(() => toast.error('Could not load students')); }, []);
+  useEffect(() => {
+    getAllStudents().then((all) => {
+      setStudents(all);
+      if (initialStudentId) setStudent(all.find((s) => s.id === initialStudentId) ?? null);
+    }).catch(() => toast.error('Could not load students'));
+  }, [initialStudentId]);
   const matches = useMemo(() => {
     const t = q.trim().toLowerCase();
     if (t.length < 2) return [];

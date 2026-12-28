@@ -31,7 +31,7 @@ import {
   BillingCycle, QUARTERLY_LAUNCH_MONTH, CYCLE_MONTHS,
   cycleAmountPaise, cycleSavingPaise, formatCoverage, monthRank, coveredMonths,
   activeFeeNotices, istNow, hasRealPhone, isFeeExemptCentre,
-  slotDayCounts, fullDaysFor, DAY_SHORT,
+  slotDayCounts, fullDaysFor, DAY_SHORT, bookingInSlot,
   FEE_LINK_PARAM, isFeeLinkToken, suggestFeeMonth, upiPayUrl as buildUpiPayUrl,
   type SlotPlanType, type SlotBookingDocument,
 } from '@bba/shared';
@@ -435,21 +435,13 @@ export default function FeesPortal() {
 
   // ── Slot helpers ─────────────────────────────────────────────────────────
   function getSlotCount(slot: string): number {
-    if (isSaturdaySlot(slot)) {
-      return slotBookings.filter((b) => b.planType === 'COMPLETE_BUNDLE' || b.planType === 'GAMES_DAY').length;
-    }
-    return slotBookings.filter((b) => b.timeSlot === slot &&
-      (b.planType === 'TWO_DAY' || b.planType === 'THREE_DAY' || b.planType === 'FOUR_DAY' || b.planType === 'COMPLETE_BUNDLE')).length;
+    return slotBookings.filter((b) => bookingInSlot(b, slot)).length;
   }
   function getSlotCapacity(slot: string) {
     return isSaturdaySlot(slot) ? slotConfig.saturdayCapacity : slotConfig.weekdayCapacity;
   }
   function getSlotNames(slot: string): string[] {
-    const bookings = isSaturdaySlot(slot)
-      ? slotBookings.filter((b) => b.planType === 'COMPLETE_BUNDLE' || b.planType === 'GAMES_DAY')
-      : slotBookings.filter((b) => b.timeSlot === slot &&
-          (b.planType === 'TWO_DAY' || b.planType === 'THREE_DAY' || b.planType === 'FOUR_DAY' || b.planType === 'COMPLETE_BUNDLE'));
-    return bookings.map((b) => b.participantName);
+    return slotBookings.filter((b) => bookingInSlot(b, slot)).map((b) => b.participantName);
   }
 
   // Time slots available for the selected Ruia plan

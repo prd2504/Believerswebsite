@@ -56,6 +56,7 @@ import {
   updateBookingConfig,
   getBookingContacts,
   confirmPaidBookings,
+  paidWithoutSeat,
 } from '@/services/slotBookingService';
 import {
   getMonthlySummary,
@@ -390,7 +391,7 @@ function SlotBookingsTab({ centres, profile }: { centres: CentreDocument[]; prof
   const [statusFilter, setStatusFilter] = useState('');
   const [slotView, setSlotView] = useState<'list' | 'roster'>('list');
   const [showConfigEditor, setShowConfigEditor] = useState(false);
-  const [showAddBooking, setShowAddBooking] = useState(false);
+  const [showAddBooking, setShowAddBooking] = useState<false | true | string>(false);
   const [confirmingPaid, setConfirmingPaid] = useState(false);
   const [configDraft, setConfigDraft] = useState({
     weekdayCapacity: DEFAULT_SLOT_CONFIG.weekdayCapacity,
@@ -453,6 +454,15 @@ function SlotBookingsTab({ centres, profile }: { centres: CentreDocument[]; prof
     if (!statusFilter) return bookings;
     return bookings.filter((b) => b.status === statusFilter);
   }, [bookings, statusFilter]);
+
+  const [unseated, setUnseated] = useState<{ studentId: string; name: string; coveredUntil: string }[]>([]);
+  const ruiaCentreDocId = centres.find((c) => c.centreCode === 'RUI')?.id ?? null;
+  useEffect(() => {
+    if (selectedCentre !== RUIA_SLOT_BOOKING_CENTRE_ID || !ruiaCentreDocId) { setUnseated([]); return; }
+    let live = true;
+    paidWithoutSeat(ruiaCentreDocId, month, bookings).then((r) => { if (live) setUnseated(r); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [selectedCentre, ruiaCentreDocId, month, bookings]);
 
   const pendingCount = bookings.filter(
     (b) => b.status === SlotBookingStatus.PENDING_VERIFICATION || b.status === SlotBookingStatus.PENDING_PAYMENT,
@@ -653,9 +663,30 @@ function SlotBookingsTab({ centres, profile }: { centres: CentreDocument[]; prof
         </div>
       )}
 
+      {unseated.length > 0 && (
+        <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-3">
+          <p className="text-sm font-semibold text-amber-900">
+            Paid for {fmtMonth(month)} but no seat yet ({unseated.length})
+          </p>
+          <p className="mt-0.5 text-xs text-amber-800">
+            Their fee already covers this month (3-month plan or rollover). The server seats people in the slot they had
+            before, every 30 minutes; anyone still here needs a slot picked.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {unseated.map((u) => (
+              <button key={u.studentId} type="button" onClick={() => setShowAddBooking(u.studentId)}
+                className="rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100">
+                {u.name} · book seat
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {showAddBooking && (
         <AddSlotBookingDialog
-          ruiaCentreId={centres.find((c) => c.centreCode === 'RUI')?.id ?? null}
+          ruiaCentreId={ruiaCentreDocId}
+          initialStudentId={typeof showAddBooking === 'string' ? showAddBooking : undefined}
           month={month}
           onClose={() => setShowAddBooking(false)}
           onAdded={async () => { setShowAddBooking(false); await load(); }}

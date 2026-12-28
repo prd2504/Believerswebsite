@@ -501,7 +501,11 @@ export function bookingDays(b: SeatBooking): number[] {
 /** Whether a booking sits in this slot at all (same rule as the fees page). */
 export function bookingInSlot(b: SeatBooking, slot: string): boolean {
   if (slot === RUIA_SATURDAY_SLOT) return b.planType === 'COMPLETE_BUNDLE' || b.planType === 'GAMES_DAY';
-  return b.timeSlot === slot && ['TWO_DAY', 'THREE_DAY', 'FOUR_DAY', 'COMPLETE_BUNDLE'].includes(b.planType);
+  if (!['TWO_DAY', 'THREE_DAY', 'FOUR_DAY', 'COMPLETE_BUNDLE'].includes(b.planType)) return false;
+  // Tue/Thu run only 6 to 7 am, so anyone attending a Tuesday or Thursday is
+  // in that batch on those days, whatever band they picked for Mon/Wed/Fri.
+  if (isTueThuSlot(slot)) return b.timeSlot === slot || bookingDays(b).some((d) => d === 2 || d === 4);
+  return b.timeSlot === slot;
 }
 
 /** Players booked in a slot on each day it runs. */

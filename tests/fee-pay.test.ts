@@ -200,3 +200,12 @@ describe('Ruia roster days', () => {
     expect(bookingDays({ planType: 'TWO_DAY', selectedDays: [1, 3] })).toEqual([1, 3]);
   });
 });
+
+describe('Tue/Thu batch', () => {
+  it('counts a mixed-day plan on Tuesday and Thursday', async () => {
+    const { slotDayCounts } = await import('@bba/shared');
+    const vinay = { planType: 'FOUR_DAY', timeSlot: '06:00-07:00', selectedDays: [1, 2, 3, 4] };
+    expect(slotDayCounts([vinay], '06:00-07:00')).toEqual({ 1: 1, 3: 1, 5: 0 });
+    expect(slotDayCounts([vinay], '06:00-07:00-tt')).toEqual({ 2: 1, 4: 1 });
+  });
+});

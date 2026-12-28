@@ -474,3 +474,33 @@ export async function confirmPaidBookings(
   }
   return done;
 }
+
+/**
+ * Ruia students whose fee covers this month (3-month plans and rollovers
+ * included) but who hold no seat in it. The server books most of these
+ * itself from their earlier booking; whoever is left needs the office.
+ */
+export async function paidWithoutSeat(
+  ruiaCentreId: string,
+  month: string,
+  bookings: SlotBookingDocument[],
+): Promise<{ studentId: string; name: string; coveredUntil: string }[]> {
+  const seated = new Set(
+    bookings.filter((b) => b.status !== SlotBookingStatus.REJECTED && b.status !== SlotBookingStatus.EXPIRED && b.studentId).map((b) => b.studentId!),
+  );
+  const pays = await getDocs(query(collection(db, 'payments'), where('centreId', '==', ruiaCentreId)));
+  const byStudent = new Map<string, string>();
+  pays.docs.forEach((d) => {
+    const p = d.data();
+    if (p.status !== 'PAID' || !p.studentId || seated.has(p.studentId)) return;
+    const pay = { month: p.month, coverageMonths: p.coverageMonths ?? null, coverageEndMonth: p.coverageEndMonth ?? null };
+    if (!paymentCoversMonth(pay, month)) return;
+    byStudent.set(p.studentId, p.coverageEndMonth ?? p.month);
+  });
+  const out: { studentId: string; name: string; coveredUntil: string }[] = [];
+  for (const [studentId, coveredUntil] of byStudent) {
+    const s = await getDoc(doc(db, 'students', studentId));
+    out.push({ studentId, name: (s.data()?.name as string) ?? studentId, coveredUntil });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
