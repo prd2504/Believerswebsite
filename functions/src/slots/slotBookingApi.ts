@@ -126,8 +126,8 @@ async function evaluateBooking(a: BookingAsk): Promise<BookingVerdict> {
   const fullNote = full.length
     ? `This time is full on ${full.map((f) => DAY_SHORT[f.d]).join(', ')} (${full[0].cap} players a day). Please pick another time or day.`
     : null;
-  // The page refuses a full slot before payment (the check endpoint). The
-  // booking itself only flags it: by then the parent has usually paid.
+  // Advisory for now: a full day is flagged on the booking and shown on the
+  // page, never refused.
   return { kind: 'ok', overCapacity: full.length > 0, fullNote };
 }
 
@@ -171,7 +171,10 @@ export const checkSlotBookingDuplicate = onRequest(
       res.status(200).json({
         ok: true,
         duplicate: v.kind === 'duplicate',
-        blocked: v.kind === 'bad' ? v.error : v.kind === 'ok' ? v.fullNote : null,
+        // The 8-a-day limit is advisory for now: a full day is reported
+        // (fullNote) but never blocks a booking or a payment.
+        blocked: v.kind === 'bad' ? v.error : null,
+        fullNote: v.kind === 'ok' ? v.fullNote : null,
         overCapacity: v.kind === 'ok' ? v.overCapacity : false,
       });
     } catch (err) {

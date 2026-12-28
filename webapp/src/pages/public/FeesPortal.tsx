@@ -858,14 +858,11 @@ export default function FeesPortal() {
     }
   }
 
-  const selectedSlotFull = isRuia && !!selectedTimeSlot
-    && fullDaysFor(slotBookings, selectedTimeSlot, selectedDays, getSlotCapacity(selectedTimeSlot)).length > 0;
   const ruiaBlockedReason = !isRuia ? null
     : !bookingOpen ? "Bookings haven't opened yet — please wait a moment."
     : slotPhone.length !== 10 ? 'Go back and enter a valid 10-digit phone number.'
     : !selectedTimeSlot ? 'Go back and select a time slot.'
     : !daysSatisfied ? 'Go back and finish selecting your preferred days.'
-    : selectedSlotFull ? 'That time has just filled up on one of your days. Go back and pick another time or day.'
     : null;
 
   const screenshotPicker = (
@@ -1616,14 +1613,12 @@ export default function FeesPortal() {
                 }
 
                 return (
-                  // A slot is full when a day this player wants already has
-                  // its limit (8 by default). Full slots can't be picked, so
-                  // nobody pays for a seat that isn't there.
+                  // The day limit (8) is advisory for now: a full day is shown,
+                  // but the slot can still be picked and paid for.
                   <button key={slot}
-                    disabled={full && !isSelected}
                     onClick={() => setSelectedTimeSlot(isSelected ? null : slot)}
                     className={cn(
-                      'w-full rounded-xl border p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50',
+                      'w-full rounded-xl border p-4 text-left transition',
                       isSelected ? 'border-brand-primary bg-brand-primary/10'
                         : 'border-gray-700 bg-gray-800/50 hover:border-gray-500',
                     )}>
@@ -1641,7 +1636,7 @@ export default function FeesPortal() {
                           : count >= capacity * 0.8 ? 'bg-yellow-900/50 text-yellow-300'
                           : 'bg-green-900/50 text-green-300',
                       )}>
-                        {full ? `Full on ${fullDays.map((d) => DAY_SHORT[d]).join(', ')}` : `${count} booked`}
+                        {full ? `${count} booked · busy on ${fullDays.map((d) => DAY_SHORT[d]).join(', ')}` : `${count} booked`}
                       </div>
                     </div>
                     <div className="mb-1 flex flex-wrap gap-1.5">
